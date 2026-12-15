@@ -6,6 +6,7 @@ import json
 import sqlite3
 import sys
 import tempfile
+import threading
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -97,6 +98,25 @@ class TestMemoryStore(unittest.TestCase):
             r2 = reopened.add_reminder("Rapat baru")
             self.assertEqual(r2, 1)
             reopened.close()
+
+
+    def test_concurrent_memory_store_access(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = MemoryStore(Path(tmp) / "solus.db")
+            errors: list[Exception] = []
+            def worker(idx: int) -> None:
+                try:
+                    for j in range(10):
+                        store.upsert_memory(f"k_{idx}_{j}", f"Fakta unik {idx}-{j}", category="personal")
+                        store.append_message(f"s_{idx}", "user", f"Pesan {j}")
+                        store.list_memories(limit=10)
+                except Exception as exc:
+                    errors.append(exc)
+            threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
+            for t in threads: t.start()
+            for t in threads: t.join()
+            self.assertEqual(errors, [])
+            store.close()
 
 
 class TestContextBuilderAndCompass(unittest.TestCase):

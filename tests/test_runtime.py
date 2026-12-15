@@ -121,5 +121,20 @@ class TestLocalLLMClient(unittest.TestCase):
         http.close()
 
 
+    def test_streaming_sse_filters_split_think_tag(self) -> None:
+        sse_lines = [
+            'data: {"choices":[{"delta":{"content":"<th"}}]}',
+            'data: {"choices":[{"delta":{"content":"ink>rahasia"}}]}',
+            'data: {"choices":[{"delta":{"content":"</think>Halo!"}}]}',
+            'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"timings":{"predicted_per_second":9.0}}',
+            "data: [DONE]",
+        ]
+        http = httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(200, content=("\n".join(sse_lines) + "\n").encode())))
+        client = LocalLLMClient(SolusConfig(), http_client=http)
+        self.assertEqual("".join(c.delta for c in client.stream_chat([{"role": "user", "content": "hi"}])), "Halo!")
+        client.close()
+        http.close()
+
+
 if __name__ == "__main__":
     unittest.main()

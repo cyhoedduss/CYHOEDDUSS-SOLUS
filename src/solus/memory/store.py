@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sqlite3
+import threading
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from datetime import datetime, timezone
@@ -135,6 +136,7 @@ class MemoryStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.key_path = key_path or (db_path.parent / "solus.key")
         self._fernet = self._load_or_create_fernet()
+        self._lock = threading.RLock()
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._init_schema()
@@ -161,78 +163,79 @@ class MemoryStore:
             return token
 
     def _init_schema(self) -> None:
-        with self._conn:
-            self._conn.execute("PRAGMA journal_mode=WAL;")
-            self._conn.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS owner_memories (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    category TEXT NOT NULL DEFAULT 'general',
-                    key TEXT NOT NULL UNIQUE,
-                    content TEXT NOT NULL,
-                    importance INTEGER NOT NULL DEFAULT 1,
-                    updated_at TEXT NOT NULL
-                );
+        with self._lock:
+            with self._conn:
+                self._conn.execute("PRAGMA journal_mode=WAL;")
+                self._conn.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS owner_memories (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        category TEXT NOT NULL DEFAULT 'general',
+                        key TEXT NOT NULL UNIQUE,
+                        content TEXT NOT NULL,
+                        importance INTEGER NOT NULL DEFAULT 1,
+                        updated_at TEXT NOT NULL
+                    );
 
-                CREATE VIRTUAL TABLE IF NOT EXISTS owner_memories_fts USING fts5(
-                    key,
-                    category,
-                    content,
-                    content='owner_memories',
-                    content_rowid='id'
-                );
+                    CREATE VIRTUAL TABLE IF NOT EXISTS owner_memories_fts USING fts5(
+                        key,
+                        category,
+                        content,
+                        content='owner_memories',
+                        content_rowid='id'
+                    );
 
-                CREATE TRIGGER IF NOT EXISTS owner_memories_ai AFTER INSERT ON owner_memories BEGIN
-                    INSERT INTO owner_memories_fts(rowid, key, category, content)
-                    VALUES (new.id, new.key, new.category, new.content);
-                END;
+                    CREATE TRIGGER IF NOT EXISTS owner_memories_ai AFTER INSERT ON owner_memories BEGIN
+                        INSERT INTO owner_memories_fts(rowid, key, category, content)
+                        VALUES (new.id, new.key, new.category, new.content);
+                    END;
 
-                CREATE TRIGGER IF NOT EXISTS owner_memories_ad AFTER DELETE ON owner_memories BEGIN
-                    INSERT INTO owner_memories_fts(owner_memories_fts, rowid, key, category, content)
-                    VALUES ('delete', old.id, old.key, old.category, old.content);
-                END;
+                    CREATE TRIGGER IF NOT EXISTS owner_memories_ad AFTER DELETE ON owner_memories BEGIN
+                        INSERT INTO owner_memories_fts(owner_memories_fts, rowid, key, category, content)
+                        VALUES ('delete', old.id, old.key, old.category, old.content);
+                    END;
 
-                CREATE TRIGGER IF NOT EXISTS owner_memories_au AFTER UPDATE ON owner_memories BEGIN
-                    INSERT INTO owner_memories_fts(owner_memories_fts, rowid, key, category, content)
-                    VALUES ('delete', old.id, old.key, old.category, old.content);
-                    INSERT INTO owner_memories_fts(rowid, key, category, content)
-                    VALUES (new.id, new.key, new.category, new.content);
-                END;
+                    CREATE TRIGGER IF NOT EXISTS owner_memories_au AFTER UPDATE ON owner_memories BEGIN
+                        INSERT INTO owner_memories_fts(owner_memories_fts, rowid, key, category, content)
+                        VALUES ('delete', old.id, old.key, old.category, old.content);
+                        INSERT INTO owner_memories_fts(rowid, key, category, content)
+                        VALUES (new.id, new.key, new.category, new.content);
+                    END;
 
-                CREATE TABLE IF NOT EXISTS sessions (
-                    session_id TEXT PRIMARY KEY,
-                    title TEXT NOT NULL,
-                    compass_json TEXT NOT NULL DEFAULT '{}',
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
+                    CREATE TABLE IF NOT EXISTS sessions (
+                        session_id TEXT PRIMARY KEY,
+                        title TEXT NOT NULL,
+                        compass_json TEXT NOT NULL DEFAULT '{}',
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
 
-                CREATE TABLE IF NOT EXISTS messages (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    session_id TEXT NOT NULL,
-                    role TEXT NOT NULL,
-                    content_enc TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    FOREIGN KEY (session_id) REFERENCES sessions(session_id)
-                );
+                    CREATE TABLE IF NOT EXISTS messages (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        session_id TEXT NOT NULL,
+                        role TEXT NOT NULL,
+                        content_enc TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        FOREIGN KEY (session_id) REFERENCES sessions(session_id)
+                    );
 
-                CREATE TABLE IF NOT EXISTS daily_notes (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    content TEXT NOT NULL,
-                    done INTEGER NOT NULL DEFAULT 0,
-                    created_at TEXT NOT NULL
-                );
+                    CREATE TABLE IF NOT EXISTS daily_notes (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        content TEXT NOT NULL,
+                        done INTEGER NOT NULL DEFAULT 0,
+                        created_at TEXT NOT NULL
+                    );
 
-                CREATE TABLE IF NOT EXISTS reminders (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    content TEXT NOT NULL,
-                    due_at TEXT NOT NULL DEFAULT '',
-                    done INTEGER NOT NULL DEFAULT 0,
-                    created_at TEXT NOT NULL
-                );
-                """
-            )
-        self.deduplicate_memories()
+                    CREATE TABLE IF NOT EXISTS reminders (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        content TEXT NOT NULL,
+                        due_at TEXT NOT NULL DEFAULT '',
+                        done INTEGER NOT NULL DEFAULT 0,
+                        created_at TEXT NOT NULL
+                    );
+                    """
+                )
+            self.deduplicate_memories()
 
     def upsert_memory(
         self,
@@ -241,328 +244,350 @@ class MemoryStore:
         category: str = "general",
         importance: int = 1,
     ) -> None:
-        now = _utc_now_iso()
-        clean_key = key.strip().lower().replace(" ", "_")
-        clean_cat = category.strip() or "general"
-        clean_content = content.strip()
-        if not clean_content:
-            return
-
-        with self._conn:
-            by_key = self._conn.execute(
-                "SELECT id FROM owner_memories WHERE key = ?",
-                (clean_key,),
-            ).fetchone()
-            if by_key is not None:
-                self._conn.execute(
-                    """
-                    UPDATE owner_memories
-                    SET category = ?, content = ?, importance = ?, updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (clean_cat, clean_content, importance, now, by_key["id"]),
-                )
+        with self._lock:
+            now = _utc_now_iso()
+            clean_key = key.strip().lower().replace(" ", "_")
+            clean_cat = category.strip() or "general"
+            clean_content = content.strip()
+            if not clean_content:
                 return
 
-            existing_rows = self._conn.execute(
-                "SELECT id, category, content, importance FROM owner_memories ORDER BY importance DESC, updated_at DESC, id ASC"
-            ).fetchall()
-            for row in existing_rows:
-                if _are_memories_similar(row["content"], clean_content):
-                    merged_cat = clean_cat if row["category"] == "general" and clean_cat != "general" else row["category"]
-                    merged_content = clean_content if len(clean_content) > len(row["content"]) else row["content"]
-                    merged_imp = max(int(row["importance"]), importance)
+            with self._conn:
+                by_key = self._conn.execute(
+                    "SELECT id FROM owner_memories WHERE key = ?",
+                    (clean_key,),
+                ).fetchone()
+                if by_key is not None:
                     self._conn.execute(
                         """
                         UPDATE owner_memories
                         SET category = ?, content = ?, importance = ?, updated_at = ?
                         WHERE id = ?
                         """,
-                        (merged_cat, merged_content, merged_imp, now, row["id"]),
+                        (clean_cat, clean_content, importance, now, by_key["id"]),
                     )
-                    if len(merged_content) > len(row["content"]):
-                        self.deduplicate_memories()
                     return
 
-            self._conn.execute(
-                """
-                INSERT INTO owner_memories (category, key, content, importance, updated_at)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (clean_cat, clean_key, clean_content, importance, now),
-            )
+                existing_rows = self._conn.execute(
+                    "SELECT id, category, content, importance FROM owner_memories ORDER BY importance DESC, updated_at DESC, id ASC"
+                ).fetchall()
+                for row in existing_rows:
+                    if _are_memories_similar(row["content"], clean_content):
+                        merged_cat = clean_cat if row["category"] == "general" and clean_cat != "general" else row["category"]
+                        merged_content = clean_content if len(clean_content) > len(row["content"]) else row["content"]
+                        merged_imp = max(int(row["importance"]), importance)
+                        self._conn.execute(
+                            """
+                            UPDATE owner_memories
+                            SET category = ?, content = ?, importance = ?, updated_at = ?
+                            WHERE id = ?
+                            """,
+                            (merged_cat, merged_content, merged_imp, now, row["id"]),
+                        )
+                        if len(merged_content) > len(row["content"]):
+                            self.deduplicate_memories()
+                        return
+
+                self._conn.execute(
+                    """
+                    INSERT INTO owner_memories (category, key, content, importance, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (clean_cat, clean_key, clean_content, importance, now),
+                )
 
     def deduplicate_memories(self) -> int:
         """Remove exact and near-duplicate owner memories, keeping the highest-priority entry."""
-        rows = self._conn.execute(
-            "SELECT id, content FROM owner_memories ORDER BY importance DESC, LENGTH(content) DESC, updated_at DESC, id ASC"
-        ).fetchall()
-        kept_contents: list[str] = []
-        to_delete: list[int] = []
-        for row in rows:
-            if any(_are_memories_similar(row["content"], k) for k in kept_contents):
-                to_delete.append(int(row["id"]))
-            else:
-                kept_contents.append(row["content"])
-        if to_delete:
-            placeholders = ",".join("?" for _ in to_delete)
-            with self._conn:
-                self._conn.execute(
-                    f"DELETE FROM owner_memories WHERE id IN ({placeholders})",
-                    to_delete,
-                )
-        return len(to_delete)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, content FROM owner_memories ORDER BY importance DESC, LENGTH(content) DESC, updated_at DESC, id ASC"
+            ).fetchall()
+            kept_contents: list[str] = []
+            to_delete: list[int] = []
+            for row in rows:
+                if any(_are_memories_similar(row["content"], k) for k in kept_contents):
+                    to_delete.append(int(row["id"]))
+                else:
+                    kept_contents.append(row["content"])
+            if to_delete:
+                placeholders = ",".join("?" for _ in to_delete)
+                with self._conn:
+                    self._conn.execute(
+                        f"DELETE FROM owner_memories WHERE id IN ({placeholders})",
+                        to_delete,
+                    )
+            return len(to_delete)
 
     def list_memories(self, category: str | None = None, limit: int = 20) -> list[MemoryItem]:
-        if category:
-            rows = self._conn.execute(
-                "SELECT * FROM owner_memories WHERE category = ? ORDER BY importance DESC, updated_at DESC LIMIT ?",
-                (category, limit),
-            ).fetchall()
-        else:
-            rows = self._conn.execute(
-                "SELECT * FROM owner_memories ORDER BY importance DESC, updated_at DESC LIMIT ?",
-                (limit,),
-            ).fetchall()
-        return [
-            MemoryItem(
-                id=r["id"],
-                category=r["category"],
-                key=r["key"],
-                content=r["content"],
-                importance=r["importance"],
-                updated_at=r["updated_at"],
-            )
-            for r in rows
-        ]
+        with self._lock:
+            if category:
+                rows = self._conn.execute(
+                    "SELECT * FROM owner_memories WHERE category = ? ORDER BY importance DESC, updated_at DESC LIMIT ?",
+                    (category, limit),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM owner_memories ORDER BY importance DESC, updated_at DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+            return [
+                MemoryItem(
+                    id=r["id"],
+                    category=r["category"],
+                    key=r["key"],
+                    content=r["content"],
+                    importance=r["importance"],
+                    updated_at=r["updated_at"],
+                )
+                for r in rows
+            ]
 
     def update_memory(self, memory_id: int, content: str, category: str | None = None) -> bool:
-        clean_content = content.strip()
-        if not clean_content:
-            return False
-        now = _utc_now_iso()
-        with self._conn:
-            if category is not None and category.strip():
-                cur = self._conn.execute(
-                    "UPDATE owner_memories SET content = ?, category = ?, updated_at = ? WHERE id = ?",
-                    (clean_content, category.strip().lower(), now, memory_id),
-                )
-            else:
-                cur = self._conn.execute(
-                    "UPDATE owner_memories SET content = ?, updated_at = ? WHERE id = ?",
-                    (clean_content, now, memory_id),
-                )
-            return cur.rowcount > 0
+        with self._lock:
+            clean_content = content.strip()
+            if not clean_content:
+                return False
+            now = _utc_now_iso()
+            with self._conn:
+                if category is not None and category.strip():
+                    cur = self._conn.execute(
+                        "UPDATE owner_memories SET content = ?, category = ?, updated_at = ? WHERE id = ?",
+                        (clean_content, category.strip().lower(), now, memory_id),
+                    )
+                else:
+                    cur = self._conn.execute(
+                        "UPDATE owner_memories SET content = ?, updated_at = ? WHERE id = ?",
+                        (clean_content, now, memory_id),
+                    )
+                return cur.rowcount > 0
 
     def delete_memory(self, memory_id: int) -> bool:
-        with self._conn:
-            cur = self._conn.execute("DELETE FROM owner_memories WHERE id = ?", (memory_id,))
-            return cur.rowcount > 0
+        with self._lock:
+            with self._conn:
+                cur = self._conn.execute("DELETE FROM owner_memories WHERE id = ?", (memory_id,))
+                return cur.rowcount > 0
 
     def search_memories(self, query: str, limit: int = 3) -> list[MemoryItem]:
         """Fast FTS5 search for pre-fetching relevant owner context."""
-        fts_query = _sanitize_fts_query(query)
-        if not fts_query:
-            return []
-        rows = self._conn.execute(
-            """
-            SELECT m.*
-            FROM owner_memories_fts f
-            JOIN owner_memories m ON m.id = f.rowid
-            WHERE owner_memories_fts MATCH ?
-            ORDER BY bm25(owner_memories_fts), m.importance DESC
-            LIMIT ?
-            """,
-            (fts_query, limit),
-        ).fetchall()
-        return [
-            MemoryItem(
-                id=r["id"],
-                category=r["category"],
-                key=r["key"],
-                content=r["content"],
-                importance=r["importance"],
-                updated_at=r["updated_at"],
-            )
-            for r in rows
-        ]
+        with self._lock:
+            fts_query = _sanitize_fts_query(query)
+            if not fts_query:
+                return []
+            rows = self._conn.execute(
+                """
+                SELECT m.*
+                FROM owner_memories_fts f
+                JOIN owner_memories m ON m.id = f.rowid
+                WHERE owner_memories_fts MATCH ?
+                ORDER BY bm25(owner_memories_fts), m.importance DESC
+                LIMIT ?
+                """,
+                (fts_query, limit),
+            ).fetchall()
+            return [
+                MemoryItem(
+                    id=r["id"],
+                    category=r["category"],
+                    key=r["key"],
+                    content=r["content"],
+                    importance=r["importance"],
+                    updated_at=r["updated_at"],
+                )
+                for r in rows
+            ]
 
     def ensure_session(self, session_id: str, title: str = "Obrolan Baru") -> SessionRecord:
-        now = _utc_now_iso()
-        with self._conn:
-            self._conn.execute(
-                """
-                INSERT OR IGNORE INTO sessions (session_id, title, compass_json, created_at, updated_at)
-                VALUES (?, ?, '{}', ?, ?)
-                """,
-                (session_id, title, now, now),
+        with self._lock:
+            now = _utc_now_iso()
+            with self._conn:
+                self._conn.execute(
+                    """
+                    INSERT OR IGNORE INTO sessions (session_id, title, compass_json, created_at, updated_at)
+                    VALUES (?, ?, '{}', ?, ?)
+                    """,
+                    (session_id, title, now, now),
+                )
+            row = self._conn.execute(
+                "SELECT * FROM sessions WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+            assert row is not None
+            return SessionRecord(
+                session_id=row["session_id"],
+                title=row["title"],
+                compass=json.loads(row["compass_json"] or "{}"),
+                updated_at=row["updated_at"],
             )
-        row = self._conn.execute(
-            "SELECT * FROM sessions WHERE session_id = ?",
-            (session_id,),
-        ).fetchone()
-        assert row is not None
-        return SessionRecord(
-            session_id=row["session_id"],
-            title=row["title"],
-            compass=json.loads(row["compass_json"] or "{}"),
-            updated_at=row["updated_at"],
-        )
 
     def list_sessions(self, limit: int = 30) -> list[SessionRecord]:
-        rows = self._conn.execute(
-            "SELECT * FROM sessions ORDER BY updated_at DESC LIMIT ?",
-            (limit,),
-        ).fetchall()
-        return [
-            SessionRecord(
-                session_id=r["session_id"],
-                title=r["title"],
-                compass=json.loads(r["compass_json"] or "{}"),
-                updated_at=r["updated_at"],
-            )
-            for r in rows
-        ]
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM sessions ORDER BY updated_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [
+                SessionRecord(
+                    session_id=r["session_id"],
+                    title=r["title"],
+                    compass=json.loads(r["compass_json"] or "{}"),
+                    updated_at=r["updated_at"],
+                )
+                for r in rows
+            ]
 
     def rename_session(self, session_id: str, title: str) -> None:
-        now = _utc_now_iso()
-        with self._conn:
-            self._conn.execute(
-                "UPDATE sessions SET title = ?, updated_at = ? WHERE session_id = ?",
-                (title.strip()[:80] or "Obrolan", now, session_id),
-            )
+        with self._lock:
+            now = _utc_now_iso()
+            with self._conn:
+                self._conn.execute(
+                    "UPDATE sessions SET title = ?, updated_at = ? WHERE session_id = ?",
+                    (title.strip()[:80] or "Obrolan", now, session_id),
+                )
 
     def delete_session(self, session_id: str) -> bool:
-        with self._conn:
-            self._conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
-            cur = self._conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
-            return cur.rowcount > 0
+        with self._lock:
+            with self._conn:
+                self._conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
+                cur = self._conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
+                return cur.rowcount > 0
 
     def update_compass(self, session_id: str, compass: dict[str, Any]) -> None:
-        now = _utc_now_iso()
-        with self._conn:
-            self._conn.execute(
-                "UPDATE sessions SET compass_json = ?, updated_at = ? WHERE session_id = ?",
-                (json.dumps(compass, ensure_ascii=False), now, session_id),
-            )
+        with self._lock:
+            now = _utc_now_iso()
+            with self._conn:
+                self._conn.execute(
+                    "UPDATE sessions SET compass_json = ?, updated_at = ? WHERE session_id = ?",
+                    (json.dumps(compass, ensure_ascii=False), now, session_id),
+                )
 
     def append_message(self, session_id: str, role: str, content: str) -> None:
-        now = _utc_now_iso()
-        self.ensure_session(session_id)
-        with self._conn:
-            self._conn.execute(
-                "INSERT INTO messages (session_id, role, content_enc, created_at) VALUES (?, ?, ?, ?)",
-                (session_id, role, self._encrypt(content), now),
-            )
-            self._conn.execute(
-                "UPDATE sessions SET updated_at = ? WHERE session_id = ?",
-                (now, session_id),
-            )
+        with self._lock:
+            now = _utc_now_iso()
+            self.ensure_session(session_id)
+            with self._conn:
+                self._conn.execute(
+                    "INSERT INTO messages (session_id, role, content_enc, created_at) VALUES (?, ?, ?, ?)",
+                    (session_id, role, self._encrypt(content), now),
+                )
+                self._conn.execute(
+                    "UPDATE sessions SET updated_at = ? WHERE session_id = ?",
+                    (now, session_id),
+                )
 
     def get_recent_messages(self, session_id: str, limit: int = 12) -> list[dict[str, str]]:
-        rows = self._conn.execute(
-            """
-            SELECT role, content_enc
-            FROM messages
-            WHERE session_id = ?
-            ORDER BY id DESC
-            LIMIT ?
-            """,
-            (session_id, limit),
-        ).fetchall()
-        return [
-            {"role": r["role"], "content": self._decrypt(r["content_enc"])}
-            for r in reversed(rows)
-        ]
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT role, content_enc
+                FROM messages
+                WHERE session_id = ?
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (session_id, limit),
+            ).fetchall()
+            return [
+                {"role": r["role"], "content": self._decrypt(r["content_enc"])}
+                for r in reversed(rows)
+            ]
 
     def add_note(self, content: str) -> int:
-        now = _utc_now_iso()
-        with self._conn:
-            active = self._conn.execute("SELECT COUNT(*) FROM daily_notes WHERE done = 0").fetchone()[0]
-            if active == 0:
-                self._conn.execute("DELETE FROM daily_notes WHERE done = 1")
-                self._conn.execute("DELETE FROM sqlite_sequence WHERE name = 'daily_notes'")
-            cur = self._conn.execute(
-                "INSERT INTO daily_notes (content, done, created_at) VALUES (?, 0, ?)",
-                (content.strip(), now),
-            )
-            return int(cur.lastrowid or 0)
+        with self._lock:
+            now = _utc_now_iso()
+            with self._conn:
+                active = self._conn.execute("SELECT COUNT(*) FROM daily_notes WHERE done = 0").fetchone()[0]
+                if active == 0:
+                    self._conn.execute("DELETE FROM daily_notes WHERE done = 1")
+                    self._conn.execute("DELETE FROM sqlite_sequence WHERE name = 'daily_notes'")
+                cur = self._conn.execute(
+                    "INSERT INTO daily_notes (content, done, created_at) VALUES (?, 0, ?)",
+                    (content.strip(), now),
+                )
+                return int(cur.lastrowid or 0)
 
     def list_notes(self, include_done: bool = False, limit: int = 20) -> list[NoteItem]:
-        if include_done:
-            rows = self._conn.execute(
-                "SELECT * FROM daily_notes ORDER BY done ASC, id DESC LIMIT ?",
-                (limit,),
-            ).fetchall()
-        else:
-            rows = self._conn.execute(
-                "SELECT * FROM daily_notes WHERE done = 0 ORDER BY id DESC LIMIT ?",
-                (limit,),
-            ).fetchall()
-        return [
-            NoteItem(
-                id=r["id"],
-                content=r["content"],
-                done=bool(r["done"]),
-                created_at=r["created_at"],
-            )
-            for r in rows
-        ]
+        with self._lock:
+            if include_done:
+                rows = self._conn.execute(
+                    "SELECT * FROM daily_notes ORDER BY done ASC, id DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM daily_notes WHERE done = 0 ORDER BY id DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+            return [
+                NoteItem(
+                    id=r["id"],
+                    content=r["content"],
+                    done=bool(r["done"]),
+                    created_at=r["created_at"],
+                )
+                for r in rows
+            ]
 
     def mark_note_done(self, note_id: int) -> bool:
-        with self._conn:
-            cur = self._conn.execute("UPDATE daily_notes SET done = 1 WHERE id = ?", (note_id,))
-            return cur.rowcount > 0
+        with self._lock:
+            with self._conn:
+                cur = self._conn.execute("UPDATE daily_notes SET done = 1 WHERE id = ?", (note_id,))
+                return cur.rowcount > 0
 
     def delete_note(self, note_id: int) -> bool:
-        with self._conn:
-            cur = self._conn.execute("DELETE FROM daily_notes WHERE id = ?", (note_id,))
-            return cur.rowcount > 0
+        with self._lock:
+            with self._conn:
+                cur = self._conn.execute("DELETE FROM daily_notes WHERE id = ?", (note_id,))
+                return cur.rowcount > 0
 
     def add_reminder(self, content: str, due_at: str = "") -> int:
-        now = _utc_now_iso()
-        with self._conn:
-            active = self._conn.execute("SELECT COUNT(*) FROM reminders WHERE done = 0").fetchone()[0]
-            if active == 0:
-                self._conn.execute("DELETE FROM reminders WHERE done = 1")
-                self._conn.execute("DELETE FROM sqlite_sequence WHERE name = 'reminders'")
-            cur = self._conn.execute(
-                "INSERT INTO reminders (content, due_at, done, created_at) VALUES (?, ?, 0, ?)",
-                (content.strip(), due_at.strip(), now),
-            )
-            return int(cur.lastrowid or 0)
+        with self._lock:
+            now = _utc_now_iso()
+            with self._conn:
+                active = self._conn.execute("SELECT COUNT(*) FROM reminders WHERE done = 0").fetchone()[0]
+                if active == 0:
+                    self._conn.execute("DELETE FROM reminders WHERE done = 1")
+                    self._conn.execute("DELETE FROM sqlite_sequence WHERE name = 'reminders'")
+                cur = self._conn.execute(
+                    "INSERT INTO reminders (content, due_at, done, created_at) VALUES (?, ?, 0, ?)",
+                    (content.strip(), due_at.strip(), now),
+                )
+                return int(cur.lastrowid or 0)
 
     def list_reminders(self, include_done: bool = False, limit: int = 20) -> list[ReminderItem]:
-        if include_done:
-            rows = self._conn.execute(
-                "SELECT * FROM reminders ORDER BY done ASC, id DESC LIMIT ?",
-                (limit,),
-            ).fetchall()
-        else:
-            rows = self._conn.execute(
-                "SELECT * FROM reminders WHERE done = 0 ORDER BY id DESC LIMIT ?",
-                (limit,),
-            ).fetchall()
-        return [
-            ReminderItem(
-                id=r["id"],
-                content=r["content"],
-                due_at=r["due_at"],
-                done=bool(r["done"]),
-                created_at=r["created_at"],
-            )
-            for r in rows
-        ]
+        with self._lock:
+            if include_done:
+                rows = self._conn.execute(
+                    "SELECT * FROM reminders ORDER BY done ASC, id DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM reminders WHERE done = 0 ORDER BY id DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+            return [
+                ReminderItem(
+                    id=r["id"],
+                    content=r["content"],
+                    due_at=r["due_at"],
+                    done=bool(r["done"]),
+                    created_at=r["created_at"],
+                )
+                for r in rows
+            ]
 
     def mark_reminder_done(self, reminder_id: int) -> bool:
-        with self._conn:
-            cur = self._conn.execute("UPDATE reminders SET done = 1 WHERE id = ?", (reminder_id,))
-            return cur.rowcount > 0
+        with self._lock:
+            with self._conn:
+                cur = self._conn.execute("UPDATE reminders SET done = 1 WHERE id = ?", (reminder_id,))
+                return cur.rowcount > 0
 
     def delete_reminder(self, reminder_id: int) -> bool:
-        with self._conn:
-            cur = self._conn.execute("DELETE FROM reminders WHERE id = ?", (reminder_id,))
-            return cur.rowcount > 0
+        with self._lock:
+            with self._conn:
+                cur = self._conn.execute("DELETE FROM reminders WHERE id = ?", (reminder_id,))
+                return cur.rowcount > 0
 
     def close(self) -> None:
-        self._conn.close()
+        with self._lock:
+            self._conn.close()

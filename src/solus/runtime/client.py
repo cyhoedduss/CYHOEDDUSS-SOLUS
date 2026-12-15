@@ -19,6 +19,14 @@ def strip_thinking_blocks(text: str) -> str:
     return _THINK_BLOCK_RE.sub("", text).strip()
 
 
+def _trailing_think_prefix_len(text: str) -> int:
+    tag = "<think>"
+    for k in range(min(len(text), len(tag) - 1), 0, -1):
+        if text.endswith(tag[:k]):
+            return k
+    return 0
+
+
 @dataclass
 class StreamChunk:
     """Single streamed token delta or final telemetry summary."""
@@ -171,7 +179,13 @@ class LocalLLMClient:
                         else:
                             continue
 
-                    if buffer and not buffer.endswith("<"):
+                    hold = _trailing_think_prefix_len(buffer)
+                    if hold:
+                        emit_part = buffer[:-hold]
+                        if emit_part:
+                            yield StreamChunk(delta=emit_part)
+                        buffer = buffer[-hold:]
+                    elif buffer:
                         yield StreamChunk(delta=buffer)
                         buffer = ""
 

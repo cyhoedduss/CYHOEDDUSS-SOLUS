@@ -13,6 +13,13 @@ from solus.memory import MemoryStore
 from solus.runtime import LlamaServerError, LlamaServerManager, LocalLLMClient
 from solus.session import ContextBuilder, SessionCompass, update_compass_and_memories
 from solus.tools import DailyToolset, detect_needed_tools, parse_tool_call
+from solus.tools.daily import (
+    extract_explicit_memory_save,
+    extract_explicit_note_add,
+    extract_explicit_reminder_add,
+    is_note_list_query,
+    is_reminder_list_query,
+)
 from solus.web import SolusWebApp, run_web_server
 
 
@@ -23,6 +30,7 @@ def handle_slash_command(
     store: MemoryStore,
     state: dict[str, str],
     compass: SessionCompass,
+    context_builder: ContextBuilder | None = None,
 ) -> tuple[bool, SessionCompass]:
     """Handle slash commands. Returns (should_continue, updated_compass)."""
     parts = raw.strip().split(maxsplit=1)
@@ -49,6 +57,8 @@ def handle_slash_command(
             return True, compass
         try:
             active = manager.restart(arg)
+            if context_builder is not None:
+                context_builder.active_model_name = active.name
             print(f"[SOLUS] Model aktif diganti ke: {active.name}")
         except LlamaServerError as exc:
             print(f"[SOLUS] Gagal mengganti model: {exc}")
@@ -162,7 +172,7 @@ def main(argv: list[str] | None = None) -> int:
     compass = SessionCompass.from_dict(session_rec.compass)
     context_builder = ContextBuilder(
         store=store,
-        window_turns=6,
+        window_turns=4,
         active_model_name=active_name,
     )
     toolset = DailyToolset(store=store)
@@ -179,7 +189,7 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             if user_text.startswith("/"):
                 keep_going, compass = handle_slash_command(
-                    user_text, config, manager, store, state, compass
+                    user_text, config, manager, store, state, compass, context_builder=context_builder
                 )
                 if not keep_going:
                     break
@@ -191,6 +201,24 @@ def main(argv: list[str] | None = None) -> int:
                 user_text=user_text,
                 compass=compass,
             )
+            pre_execs = []
+            if explicit_fact := extract_explicit_memory_save(user_text):
+                pre_execs.append(toolset.execute("memory_recall", f"save: personal | {explicit_fact}"))
+                needed_tools = [t for t in needed_tools if t != "memory_recall"]
+            if explicit_note := extract_explicit_note_add(user_text):
+                pre_execs.append(toolset.execute("note_list", f"add: {explicit_note}"))
+                needed_tools = [t for t in needed_tools if t != "note_list"]
+            if explicit_rem := extract_explicit_reminder_add(user_text):
+                pre_execs.append(toolset.execute("reminder", f"add: {explicit_rem}"))
+                needed_tools = [t for t in needed_tools if t != "reminder"]
+            elif is_reminder_list_query(user_text):
+                pre_execs.append(toolset.execute("reminder", "list"))
+                needed_tools = [t for t in needed_tools if t != "reminder"]
+            if not explicit_note and is_note_list_query(user_text):
+                pre_execs.append(toolset.execute("note_list", "list"))
+                needed_tools = [t for t in needed_tools if t != "note_list"]
+            for ex in pre_execs:
+                messages.insert(-1, {"role": "system", "content": f"[Info sistem: {ex.result}. Konfirmasikan dengan singkat tanpa format TOOL_CALL.]"})
             if needed_tools:
                 messages.insert(-1, {"role": "system", "content": toolset.build_tool_prompt(needed_tools)})
 
@@ -218,14 +246,23 @@ def main(argv: list[str] | None = None) -> int:
                         reply_parts.append(first.content)
                         last_tps = first.tokens_per_second
 
-                if not reply_parts:
-                    for chunk in client.stream_chat(messages, mode=state["mode"]):
-                        if chunk.delta:
-                            print(chunk.delta, end="", flush=True)
-                            reply_parts.append(chunk.delta)
-                        if chunk.tokens_per_second is not None:
-                            last_tps = chunk.tokens_per_second
-                    print()
+                if pre_execs and not needed_tools:
+                    notices = "\n".join(f"✓ {ex.result}" for ex in pre_execs)
+                    print(notices)
+                    reply_parts.append(notices)
+                else:
+                    if not reply_parts:
+                        for chunk in client.stream_chat(messages, mode=state["mode"]):
+                            if chunk.delta:
+                                print(chunk.delta, end="", flush=True)
+                                reply_parts.append(chunk.delta)
+                            if chunk.tokens_per_second is not None:
+                                last_tps = chunk.tokens_per_second
+                        print()
+                    if pre_execs:
+                        notices = "\n".join(f"✓ {ex.result}" for ex in pre_execs)
+                        print(notices)
+                        reply_parts.append("\n" + notices)
 
                 if last_tps is not None:
                     print(f"  [{last_tps} tok/s]")
@@ -242,6 +279,7 @@ def main(argv: list[str] | None = None) -> int:
                         "compass": compass,
                         "user_text": user_text,
                         "assistant_text": assistant_text,
+                        "allow_memory_extract": not bool(pre_execs),
                     },
                     daemon=True,
                 ).start()
