@@ -14,10 +14,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import urlparse
 
+import httpx
+
 from solus import __version__
 from solus.config import MODEL_CATALOG, SolusConfig, find_catalog_model
 from solus.memory import MemoryStore
 from solus.runtime import LlamaServerError, LlamaServerManager, LocalLLMClient
+from solus.runtime.network import generate_pin, get_network_status, make_remote_http_client, tailscale_down, tailscale_up
 import hashlib
 from solus.session import ContextBuilder, SessionCompass, update_compass_and_memories
 from solus.session.compass import extract_auto_memory_fact
@@ -216,6 +219,7 @@ HTML_PAGE = r"""<!doctype html>
         <button onclick="switchTab('daily', this)">Harian</button>
         <button onclick="switchTab('memories', this)">Memori</button>
         <button onclick="switchTab('models', this)">Model</button>
+        <button onclick="switchTab('network', this)">Jaringan</button>
       </div>
       <div id="sideBody" class="side-body"></div>
     </aside>
@@ -328,7 +332,8 @@ async function refreshStatus() {
   const r = await fetch('/api/status');
   const d = await r.json();
   document.getElementById('srvDot').className = 'dot' + (d.healthy ? ' on' : '');
-  document.getElementById('srvText').textContent = d.healthy ? 'ONLINE' : 'OFFLINE';
+  const prefix = d.remote_mode === 'client' ? 'REMOTE ' : (d.remote_mode === 'server' ? 'SERVER ' : '');
+  document.getElementById('srvText').textContent = prefix + (d.healthy ? 'ONLINE' : 'OFFLINE');
   document.getElementById('modelPill').textContent = d.active_model || d.default_model;
 }
 
@@ -462,6 +467,91 @@ async function switchTab(tab, btn) {
       dl.onclick = async () => { if (!confirm('Hapus memori ini?')) return; await fetch('/api/memories/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:m.id})}); switchTab('memories',btn); };
       el.appendChild(t); el.appendChild(ed); el.appendChild(dl); body.appendChild(el);
     });
+  }
+  if (tab === 'network') {
+    const res = await fetch('/api/network/status');
+    const st = await res.json();
+    const rem = st.remote || {};
+    const net = st.network || {};
+    const port = st.web_port || 8765;
+
+    const info = document.createElement('div'); info.className = 'item-card'; info.style.flexDirection = 'column'; info.style.alignItems = 'stretch';
+    const modeLabel = rem.mode === 'client' ? 'Mode Client (Terhubung ke Server)' : (rem.mode === 'server' ? 'Mode Server (Siap Menerima)' : 'Mode Lokal');
+    info.innerHTML = '<strong>Status: ' + modeLabel + '</strong>'
+      + '<div style="font-size:11.5px;color:var(--muted);margin-top:4px;">Tailscale: '
+      + (net.tailscale_connected ? ('Aktif (' + net.tailscale_ip + ')') : (net.tailscale_installed ? 'Terpasang (Nonaktif)' : 'Belum terpasang'))
+      + (net.lan_ip ? (' · LAN: ' + net.lan_ip) : '') + '</div>';
+    if (net.tailscale_installed) {
+      const trow = document.createElement('div'); trow.style.cssText = 'display:flex;gap:6px;margin-top:8px;';
+      const tbtn = document.createElement('button');
+      tbtn.textContent = net.tailscale_connected ? 'Matikan Tailscale' : 'Nyalakan Tailscale';
+      tbtn.onclick = async () => {
+        tbtn.disabled = true; tbtn.textContent = 'Memproses...';
+        const r2 = await fetch('/api/network/tailscale', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action: net.tailscale_connected ? 'down' : 'up'})});
+        const d2 = await r2.json(); alert(d2.message || (d2.ok ? 'Berhasil' : 'Gagal')); switchTab('network', btn);
+      };
+      trow.appendChild(tbtn); info.appendChild(trow);
+    }
+    body.appendChild(info);
+
+    const srvCard = document.createElement('div'); srvCard.className = 'item-card'; srvCard.style.flexDirection = 'column'; srvCard.style.alignItems = 'stretch';
+    const srvTitle = document.createElement('strong'); srvTitle.textContent = 'HP Rumah (Mode Server)'; srvCard.appendChild(srvTitle);
+    if (rem.mode === 'server') {
+      const hostIp = net.tailscale_ip || net.lan_ip || '127.0.0.1';
+      const srvUrl = 'http://' + hostIp + ':' + port;
+      const meta = document.createElement('div'); meta.style.cssText = 'font-size:12px;color:var(--gold-bright);margin:6px 0;word-break:break-all;';
+      meta.textContent = 'Alamat: ' + srvUrl + ' | PIN: ' + (rem.server_pin || '-');
+      srvCard.appendChild(meta);
+      const offBtn = document.createElement('button'); offBtn.className = 'danger'; offBtn.textContent = 'Matikan Mode Server';
+      offBtn.onclick = async () => {
+        await fetch('/api/network/server', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enable:false})});
+        await refreshStatus(); switchTab('network', btn);
+      };
+      srvCard.appendChild(offBtn);
+    } else {
+      const onBtn = document.createElement('button'); onBtn.className = 'primary'; onBtn.style.marginTop = '6px'; onBtn.textContent = 'Aktifkan Mode Server';
+      onBtn.onclick = async () => {
+        onBtn.disabled = true; onBtn.textContent = 'Mengaktifkan...';
+        const r2 = await fetch('/api/network/server', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enable:true,use_tailscale:true})});
+        const d2 = await r2.json();
+        if (!d2.ok && d2.error) alert(d2.error);
+        await refreshStatus(); switchTab('network', btn);
+      };
+      srvCard.appendChild(onBtn);
+    }
+    body.appendChild(srvCard);
+
+    const cliCard = document.createElement('div'); cliCard.className = 'item-card'; cliCard.style.flexDirection = 'column'; cliCard.style.alignItems = 'stretch';
+    const cliTitle = document.createElement('strong'); cliTitle.textContent = 'HP Keluar (Mode Client)'; cliCard.appendChild(cliTitle);
+    if (rem.mode === 'client') {
+      const cm = document.createElement('div'); cm.style.cssText = 'font-size:12px;color:var(--gold-bright);margin:6px 0;word-break:break-all;';
+      cm.textContent = 'Terhubung ke: ' + rem.client_url + ' (Qwen lokal dimatikan)';
+      cliCard.appendChild(cm);
+      const discBtn = document.createElement('button'); discBtn.className = 'danger'; discBtn.textContent = 'Putuskan & Kembali ke Lokal';
+      discBtn.onclick = async () => {
+        discBtn.disabled = true; discBtn.textContent = 'Memutuskan...';
+        await fetch('/api/network/disconnect', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({stop_tailscale:false})});
+        await refreshStatus(); currentSession = null; await loadSessions(); switchTab('network', btn);
+      };
+      cliCard.appendChild(discBtn);
+    } else {
+      const uIn = document.createElement('input'); uIn.placeholder = 'Alamat Server (cth: http://100.x.y.z:8765)'; uIn.value = rem.client_url || '';
+      uIn.style.cssText = 'margin-top:6px;background:var(--panel-2);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:7px 9px;font-size:12px;';
+      const pIn = document.createElement('input'); pIn.placeholder = 'PIN 6 digit'; pIn.value = rem.client_pin || '';
+      pIn.style.cssText = 'margin-top:6px;background:var(--panel-2);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:7px 9px;font-size:12px;';
+      const conBtn = document.createElement('button'); conBtn.className = 'primary'; conBtn.style.marginTop = '6px'; conBtn.textContent = 'Hubungkan & Matikan Qwen Lokal';
+      conBtn.onclick = async () => {
+        const url = uIn.value.trim(); const pin = pIn.value.trim();
+        if (!url || !pin) { alert('Isi alamat server dan PIN.'); return; }
+        conBtn.disabled = true; conBtn.textContent = 'Menghubungkan...';
+        const r2 = await fetch('/api/network/connect', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url,pin,use_tailscale:true})});
+        const d2 = await r2.json();
+        if (!d2.ok) { alert(d2.error || 'Gagal terhubung'); conBtn.disabled = false; conBtn.textContent = 'Hubungkan & Matikan Qwen Lokal'; return; }
+        await refreshStatus(); currentSession = null; await loadSessions(); switchTab('network', btn);
+      };
+      cliCard.appendChild(uIn); cliCard.appendChild(pIn); cliCard.appendChild(conBtn);
+    }
+    body.appendChild(cliCard);
   }
   if (tab === 'models') {
     const r = await fetch('/api/models');
@@ -648,6 +738,35 @@ def open_browser(url: str) -> None:
         pass
 
 
+
+PIN_LOGIN_PAGE = """<!DOCTYPE html>
+<html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SOLUS Remote Access</title>
+<style>
+  body { margin:0; font-family:system-ui,sans-serif; background:#0d0c09; color:#f3ece1; display:flex; align-items:center; justify-content:center; height:100vh; }
+  .card { background:#181510; border:1px solid #2e281d; border-radius:14px; padding:22px; width:min(340px,90vw); display:flex; flex-direction:column; gap:12px; }
+  h3 { margin:0; color:#fbbf24; }
+  input { background:#221d15; color:#f3ece1; border:1px solid #2e281d; border-radius:8px; padding:10px; font-size:15px; }
+  button { background:#d97706; color:#120d05; border:none; border-radius:8px; padding:10px; font-weight:700; cursor:pointer; }
+  .err { color:#f87171; font-size:12.5px; min-height:16px; }
+</style></head>
+<body><div class="card">
+  <h3>CYHOEDDUSS-SOLUS</h3>
+  <div style="font-size:13px;color:#a69885;">Masukkan PIN akses HP Server untuk melanjutkan.</div>
+  <input id="pin" type="password" inputmode="numeric" placeholder="PIN 6 digit" autofocus>
+  <button onclick="login()">Masuk</button>
+  <div id="err" class="err"></div>
+</div>
+<script>
+async function login() {
+  const pin = document.getElementById('pin').value.trim();
+  const r = await fetch('/api/remote/verify', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pin})});
+  const d = await r.json();
+  if (d.ok) { location.reload(); } else { document.getElementById('err').textContent = d.error || 'PIN salah'; }
+}
+document.getElementById('pin').addEventListener('keydown', e => { if (e.key === 'Enter') login(); });
+</script></body></html>"""
+
 class SolusWebApp:
     """Controller backing the offline HTTP/SSE Web UI."""
 
@@ -671,6 +790,8 @@ class SolusWebApp:
         self.toolset = DailyToolset(store=store)
         self.shutdown_event = threading.Event()
         self.server_ref: ThreadingHTTPServer | None = None
+        self.remote_cfg: dict[str, Any] = dict(config.load_remote_config())
+        self.remote_http = make_remote_http_client(str(self.remote_cfg.get("client_url") or ""))
         self._pull_lock = threading.Lock()
         self._pull_state: dict[str, Any] = {
             "status": "idle",
@@ -725,6 +846,8 @@ class SolusWebApp:
             "active_model": self.manager.active_model.name if self.manager.active_model else None,
             "default_model": self.config.default_model,
             "ctx_size": self.config.ctx_size,
+            "remote_mode": self.remote_cfg.get("mode", "local"),
+            "client_url": self.remote_cfg.get("client_url", ""),
         }
 
     def request_shutdown(self) -> None:
@@ -746,14 +869,112 @@ def _make_handler(app: SolusWebApp) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             self.wfile.write(raw)
 
-        def _read_json(self) -> dict[str, Any]:
+        def _read_raw(self) -> bytes:
             length = int(self.headers.get("Content-Length", "0"))
-            raw = self.rfile.read(length) if length > 0 else b"{}"
+            return self.rfile.read(length) if length > 0 else b"{}"
+
+        def _read_json(self) -> dict[str, Any]:
+            raw = self._read_raw()
             return json.loads(raw.decode("utf-8"))
+
+        def _is_loopback(self) -> bool:
+            return self.client_address[0] in {"127.0.0.1", "::1"}
+
+        def _has_valid_remote_pin(self) -> bool:
+            if self._is_loopback():
+                return True
+            if app.remote_cfg.get("mode") != "server":
+                return False
+            expected = str(app.remote_cfg.get("server_pin") or "")
+            if not expected:
+                return False
+            hdr = self.headers.get("X-Solus-Pin", "").strip()
+            if hdr == expected:
+                return True
+            cookie = self.headers.get("Cookie", "")
+            for part in cookie.split(";"):
+                k, _, v = part.strip().partition("=")
+                if k == "solus_pin" and v.strip() == expected:
+                    return True
+            return False
+
+        def _proxy_remote(self, method: str, path: str, raw_body: bytes = b"") -> bool:
+            if app.remote_cfg.get("mode") != "client":
+                return False
+            base = str(app.remote_cfg.get("client_url") or "").rstrip("/")
+            if not base:
+                return False
+            if path in {"/", "/api/shutdown", "/api/remote/verify"} or path.startswith("/api/network/"):
+                return False
+            target = base + self.path
+            headers = {
+                "X-Solus-Pin": str(app.remote_cfg.get("client_pin") or ""),
+                "Content-Type": "application/json",
+            }
+            try:
+                if path == "/api/chat":
+                    with app.remote_http.stream("POST", target, content=raw_body, headers=headers) as resp:
+                        self.send_response(resp.status_code)
+                        self.send_header("Content-Type", resp.headers.get("Content-Type", "text/event-stream; charset=utf-8"))
+                        self.send_header("Cache-Control", "no-cache")
+                        self.end_headers()
+                        for chunk in resp.iter_bytes():
+                            if chunk:
+                                self.wfile.write(chunk)
+                                self.wfile.flush()
+                    return True
+                resp = app.remote_http.request(method, target, content=raw_body if method == "POST" else None, headers=headers)
+                content = resp.content
+                if path == "/api/status" and resp.status_code == 200:
+                    try:
+                        data = resp.json()
+                        data["remote_mode"] = "client"
+                        data["client_url"] = base
+                        content = json.dumps(data, ensure_ascii=False).encode("utf-8")
+                    except Exception:
+                        pass
+                self.send_response(resp.status_code)
+                self.send_header("Content-Type", resp.headers.get("Content-Type", "application/json; charset=utf-8"))
+                self.send_header("Content-Length", str(len(content)))
+                self.end_headers()
+                self.wfile.write(content)
+                return True
+            except (BrokenPipeError, ConnectionResetError):
+                return True
+            except Exception as exc:
+                self._send_json({"error": f"Server remote tidak terjangkau: {exc}"}, status=HTTPStatus.BAD_GATEWAY)
+                return True
 
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
             path = parsed.path
+
+            if not self._is_loopback():
+                if app.remote_cfg.get("mode") != "server":
+                    self._send_json({"error": "Akses remote dinonaktifkan"}, status=HTTPStatus.FORBIDDEN)
+                    return
+                if not self._has_valid_remote_pin():
+                    if path == "/":
+                        raw = PIN_LOGIN_PAGE.encode("utf-8")
+                        self.send_response(HTTPStatus.OK)
+                        self.send_header("Content-Type", "text/html; charset=utf-8")
+                        self.send_header("Content-Length", str(len(raw)))
+                        self.end_headers()
+                        self.wfile.write(raw)
+                        return
+                    self._send_json({"error": "PIN remote diperlukan"}, status=HTTPStatus.UNAUTHORIZED)
+                    return
+
+            if path == "/api/network/status":
+                if not self._is_loopback():
+                    self._send_json({"error": "Hanya tersedia secara lokal"}, status=HTTPStatus.FORBIDDEN)
+                    return
+                web_port = app.server_ref.server_address[1] if app.server_ref else 8765
+                self._send_json({"remote": app.remote_cfg, "network": get_network_status(), "web_port": web_port})
+                return
+
+            if self._proxy_remote("GET", path):
+                return
 
             if path == "/":
                 raw = HTML_PAGE.encode("utf-8")
@@ -829,6 +1050,100 @@ def _make_handler(app: SolusWebApp) -> type[BaseHTTPRequestHandler]:
 
         def do_POST(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
+
+            if path == "/api/remote/verify":
+                if app.remote_cfg.get("mode") != "server" and not self._is_loopback():
+                    self._send_json({"ok": False, "error": "Mode server tidak aktif"}, status=HTTPStatus.FORBIDDEN)
+                    return
+                body = self._read_json()
+                pin = str(body.get("pin") or "").strip()
+                expected = str(app.remote_cfg.get("server_pin") or "")
+                if not expected or pin != expected:
+                    self._send_json({"ok": False, "error": "PIN salah"}, status=HTTPStatus.UNAUTHORIZED)
+                    return
+                raw = json.dumps({"ok": True, "active_model": app.get_status()["active_model"]}).encode("utf-8")
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Set-Cookie", f"solus_pin={pin}; Path=/; HttpOnly; SameSite=Lax")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+
+            if not self._has_valid_remote_pin():
+                status = HTTPStatus.FORBIDDEN if app.remote_cfg.get("mode") != "server" else HTTPStatus.UNAUTHORIZED
+                self._send_json({"error": "Akses ditolak"}, status=status)
+                return
+
+            if path.startswith("/api/network/"):
+                if not self._is_loopback():
+                    self._send_json({"error": "Hanya tersedia secara lokal"}, status=HTTPStatus.FORBIDDEN)
+                    return
+                body = self._read_json()
+                if path == "/api/network/tailscale":
+                    act = str(body.get("action") or "").lower()
+                    ok, msg = tailscale_up() if act == "up" else tailscale_down()
+                    self._send_json({"ok": ok, "message": msg})
+                    return
+                if path == "/api/network/server":
+                    enable = bool(body.get("enable"))
+                    if enable:
+                        if body.get("use_tailscale"):
+                            tailscale_up()
+                        pin = str(app.remote_cfg.get("server_pin") or "") or generate_pin()
+                        app.remote_cfg["mode"] = "server"
+                        app.remote_cfg["server_pin"] = pin
+                    else:
+                        app.remote_cfg["mode"] = "local"
+                    app.config.save_remote_config(app.remote_cfg)
+                    self._send_json({"ok": True, "remote": app.remote_cfg})
+                    return
+                if path == "/api/network/connect":
+                    url = str(body.get("url") or "").strip().rstrip("/")
+                    pin = str(body.get("pin") or "").strip()
+                    if not url or not pin:
+                        self._send_json({"ok": False, "error": "Alamat server dan PIN wajib diisi"}, status=HTTPStatus.BAD_REQUEST)
+                        return
+                    if not url.startswith(("http://", "https://")):
+                        url = "http://" + url
+                    if body.get("use_tailscale"):
+                        tailscale_up()
+                    app.remote_http.close()
+                    app.remote_http = make_remote_http_client(url)
+                    try:
+                        vr = app.remote_http.post(f"{url}/api/remote/verify", json={"pin": pin}, timeout=8.0)
+                        vd = vr.json()
+                        if vr.status_code != 200 or not vd.get("ok"):
+                            self._send_json({"ok": False, "error": vd.get("error", "PIN ditolak")}, status=HTTPStatus.UNAUTHORIZED)
+                            return
+                    except Exception as exc:
+                        self._send_json({"ok": False, "error": f"Tidak bisa terhubung ke {url}: {exc}"}, status=HTTPStatus.BAD_GATEWAY)
+                        return
+                    app.remote_cfg["mode"] = "client"
+                    app.remote_cfg["client_url"] = url
+                    app.remote_cfg["client_pin"] = pin
+                    app.config.save_remote_config(app.remote_cfg)
+                    app.manager.stop()
+                    self._send_json({"ok": True, "remote": app.remote_cfg})
+                    return
+                if path == "/api/network/disconnect":
+                    app.remote_cfg["mode"] = "local"
+                    app.config.save_remote_config(app.remote_cfg)
+                    if body.get("stop_tailscale"):
+                        tailscale_down()
+                    def _safe_start() -> None:
+                        try:
+                            app.manager.start()
+                        except LlamaServerError:
+                            pass
+                    threading.Thread(target=_safe_start, daemon=True).start()
+                    self._send_json({"ok": True, "remote": app.remote_cfg})
+                    return
+
+            if app.remote_cfg.get("mode") == "client" and path not in {"/api/shutdown"}:
+                raw_body = self._read_raw()
+                if self._proxy_remote("POST", path, raw_body=raw_body):
+                    return
 
             if path == "/api/shutdown":
                 self._send_json({"ok": True, "message": "SOLUS shutting down"})

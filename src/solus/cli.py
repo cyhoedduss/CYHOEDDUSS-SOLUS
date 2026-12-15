@@ -160,7 +160,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ctx", type=int, help="Ukuran context window")
     parser.add_argument("--cli", action="store_true", help="Jalankan di mode terminal CLI saja")
     parser.add_argument("--no-browser", action="store_true", help="Jangan buka browser otomatis")
+    parser.add_argument("--web-host", default="0.0.0.0", help="Host bind Web UI (default: 0.0.0.0, terkunci ke localhost saat Mode Lokal)")
     parser.add_argument("--web-port", type=int, default=8765, help="Port Web UI (default: 8765)")
+    parser.add_argument("--client", action="store_true", help="Jalankan langsung sebagai Client remote tanpa menyalakan model lokal")
     args = parser.parse_args(argv)
 
     config = SolusConfig()
@@ -176,24 +178,30 @@ def main(argv: list[str] | None = None) -> int:
     client = LocalLLMClient(config)
 
     print(f"CYHOEDDUSS-SOLUS v{__version__}")
+    remote_cfg = config.load_remote_config()
+    is_client_mode = (not args.cli) and (args.client or remote_cfg.get("mode") == "client")
     active_name = config.default_model
-    try:
-        active = manager.start(model_name=args.model)
-        active_name = active.name
-        print(f"Model aktif: {active.name} | endpoint: {config.base_url}")
-    except LlamaServerError as exc:
-        print(f"[Peringatan] {exc}")
+    if is_client_mode:
+        print("[SOLUS] Mode Client aktif — model lokal tidak dijalankan (hemat RAM).")
+    else:
+        try:
+            active = manager.start(model_name=args.model)
+            active_name = active.name
+            print(f"Model aktif: {active.name} | endpoint: {config.base_url}")
+        except LlamaServerError as exc:
+            print(f"[Peringatan] {exc}")
 
     if not args.cli:
+        app = SolusWebApp(config=config, store=store, manager=manager, client=client)
         try:
-            app = SolusWebApp(config=config, store=store, manager=manager, client=client)
             run_web_server(
                 app,
-                host=config.host,
+                host=args.web_host,
                 port=args.web_port,
                 auto_open=not args.no_browser,
             )
         finally:
+            app.remote_http.close()
             client.close()
             manager.close()
             store.close()

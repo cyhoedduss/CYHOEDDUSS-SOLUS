@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -192,6 +193,39 @@ class SolusConfig:
         """Persist preferred model filename across restarts."""
         self.ensure_dirs()
         self.active_model_pref_path.write_text(Path(filename).name, encoding="utf-8")
+
+    @property
+    def remote_config_path(self) -> Path:
+        assert self.data_dir is not None
+        return self.data_dir / "remote.json"
+
+    def load_remote_config(self) -> dict[str, object]:
+        """Load persisted remote server/client configuration."""
+        defaults: dict[str, object] = {
+            "mode": "local",
+            "server_pin": "",
+            "client_url": "",
+            "client_pin": "",
+            "use_tailscale": True,
+        }
+        path = self.remote_config_path
+        if not path.is_file():
+            return defaults
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                defaults.update(data)
+        except Exception:
+            pass
+        return defaults
+
+    def save_remote_config(self, cfg: dict[str, object]) -> None:
+        """Persist remote server/client configuration."""
+        self.ensure_dirs()
+        self.remote_config_path.write_text(
+            json.dumps(cfg, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
 
     def discover_models(self) -> list[ModelInfo]:
         """List all .gguf models in model_dir sorted by filename."""
