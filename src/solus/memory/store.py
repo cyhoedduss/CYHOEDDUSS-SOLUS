@@ -533,6 +533,15 @@ class MemoryStore:
                 cur = self._conn.execute("UPDATE daily_notes SET done = 1 WHERE id = ?", (note_id,))
                 return cur.rowcount > 0
 
+    def update_note(self, note_id: int, content: str) -> bool:
+        with self._lock:
+            clean = content.strip()
+            if not clean:
+                return False
+            with self._conn:
+                cur = self._conn.execute("UPDATE daily_notes SET content = ? WHERE id = ?", (clean, note_id))
+                return cur.rowcount > 0
+
     def delete_note(self, note_id: int) -> bool:
         with self._lock:
             with self._conn:
@@ -580,6 +589,24 @@ class MemoryStore:
         with self._lock:
             with self._conn:
                 cur = self._conn.execute("UPDATE reminders SET done = 1 WHERE id = ?", (reminder_id,))
+                return cur.rowcount > 0
+
+    def update_reminder(self, reminder_id: int, content: str, due_at: str | None = None) -> bool:
+        with self._lock:
+            clean = content.strip()
+            if not clean:
+                return False
+            with self._conn:
+                if due_at is not None:
+                    cur = self._conn.execute(
+                        "UPDATE reminders SET content = ?, due_at = ? WHERE id = ?",
+                        (clean, due_at.strip(), reminder_id),
+                    )
+                else:
+                    cur = self._conn.execute(
+                        "UPDATE reminders SET content = ? WHERE id = ?",
+                        (clean, reminder_id),
+                    )
                 return cur.rowcount > 0
 
     def delete_reminder(self, reminder_id: int) -> bool:

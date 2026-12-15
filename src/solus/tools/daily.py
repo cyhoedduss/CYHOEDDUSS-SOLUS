@@ -97,9 +97,44 @@ def extract_explicit_note_add(user_text: str) -> str | None:
     m = _EXPLICIT_NOTE_RE.match(user_text.strip())
     return m.group(1).strip().rstrip(".") if m and len(m.group(1).strip().rstrip(".")) >= 2 else None
 
+_REMINDER_DUE_RE = re.compile(
+    r"\s+((?:(?:besok|lusa|hari\s+(?:senin|selasa|rabu|kamis|jumat|sabtu|minggu))\s+)?(?:jam|pukul)\s+\d{1,2}(?:[.:]\d{2})?(?:\s*(?:pagi|siang|sore|malam))?|besok|lusa)$",
+    re.IGNORECASE,
+)
+
+
 def extract_explicit_reminder_add(user_text: str) -> str | None:
     m = _EXPLICIT_REMINDER_RE.match(user_text.strip())
-    return m.group(1).strip().rstrip(".") if m and len(m.group(1).strip().rstrip(".")) >= 2 else None
+    if not m:
+        return None
+    body = m.group(1).strip().rstrip(".")
+    if len(body) < 2:
+        return None
+    if "|" in body:
+        return body
+    due_m = _REMINDER_DUE_RE.search(body)
+    if due_m:
+        content = body[: due_m.start()].strip(" ,:-")
+        due = due_m.group(1).strip()
+        if content:
+            return f"{content} | {due}"
+    return body
+
+
+_EXPLICIT_CALC_RE = re.compile(
+    r"^(?:(?:tolong\s+)?(?:hitung(?:kan)?|kalkulasi(?:kan)?|berapa(?:\s+hasil)?)(?:\s+dari)?\s+)?([0-9\s\+\-\*\/\%\^\(\)\.,]+)$",
+    re.IGNORECASE,
+)
+
+
+def extract_explicit_calc(user_text: str) -> str | None:
+    m = _EXPLICIT_CALC_RE.match(user_text.strip().rstrip("?="))
+    if not m:
+        return None
+    expr = m.group(1).strip()
+    if not _MATH_HINT_RE.search(expr):
+        return None
+    return expr
 
 
 _NOTE_LIST_QUERY_RE = re.compile(

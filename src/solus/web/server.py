@@ -21,6 +21,7 @@ from solus.runtime import LlamaServerError, LlamaServerManager, LocalLLMClient
 from solus.session import ContextBuilder, SessionCompass, update_compass_and_memories
 from solus.tools import DailyToolset, detect_needed_tools, parse_tool_call
 from solus.tools.daily import (
+    extract_explicit_calc,
     extract_explicit_memory_save,
     extract_explicit_note_add,
     extract_explicit_reminder_add,
@@ -422,10 +423,10 @@ async function switchTab(tab, btn) {
     const r=await fetch('/api/daily'); const d=await r.json();
     const h1=document.createElement('strong'); h1.textContent='Catatan Harian'; body.appendChild(h1);
     if(!d.notes.length){const emp=document.createElement('div');emp.className='item-card';emp.textContent='Belum ada catatan';body.appendChild(emp);}
-    d.notes.forEach(n=>{const el=document.createElement('div');el.className='item-card';const t=document.createElement('span');t.style.flex='1';t.textContent='#'+n.id+' '+n.content;const dn=document.createElement('button');dn.textContent='✓';dn.title='Tandai selesai';dn.onclick=async()=>{await fetch('/api/daily/notes/done',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:n.id})});switchTab('daily',btn);};const dl=document.createElement('button');dl.textContent='🗑';dl.title='Hapus catatan';dl.onclick=async()=>{if(!confirm('Hapus catatan ini?'))return;await fetch('/api/daily/notes/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:n.id})});switchTab('daily',btn);};el.appendChild(t);el.appendChild(dn);el.appendChild(dl);body.appendChild(el);});
+    d.notes.forEach(n=>{const el=document.createElement('div');el.className='item-card';const t=document.createElement('span');t.style.flex='1';t.textContent='#'+n.id+' '+n.content;const dn=document.createElement('button');dn.textContent='✓';dn.title='Tandai selesai';dn.onclick=async()=>{await fetch('/api/daily/notes/done',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:n.id})});switchTab('daily',btn);};const ed=document.createElement('button');ed.textContent='✎';ed.title='Edit catatan';ed.onclick=async()=>{const nc=prompt('Edit catatan:',n.content);if(!nc||!nc.trim())return;await fetch('/api/daily/notes/update',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:n.id,content:nc.trim()})});switchTab('daily',btn);};const dl=document.createElement('button');dl.textContent='🗑';dl.title='Hapus catatan';dl.onclick=async()=>{if(!confirm('Hapus catatan ini?'))return;await fetch('/api/daily/notes/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:n.id})});switchTab('daily',btn);};el.appendChild(t);el.appendChild(dn);el.appendChild(ed);el.appendChild(dl);body.appendChild(el);});
     const h2=document.createElement('strong'); h2.textContent='Pengingat'; body.appendChild(h2);
     if(!d.reminders.length){const emp=document.createElement('div');emp.className='item-card';emp.textContent='Belum ada pengingat';body.appendChild(emp);}
-    d.reminders.forEach(rm=>{const el=document.createElement('div');el.className='item-card';const t=document.createElement('span');t.style.flex='1';t.textContent='#'+rm.id+' '+rm.content+(rm.due_at?' ['+rm.due_at+']':'');const dn=document.createElement('button');dn.textContent='✓';dn.title='Tandai selesai';dn.onclick=async()=>{await fetch('/api/daily/reminders/done',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:rm.id})});switchTab('daily',btn);};const dl=document.createElement('button');dl.textContent='🗑';dl.title='Hapus pengingat';dl.onclick=async()=>{if(!confirm('Hapus pengingat ini?'))return;await fetch('/api/daily/reminders/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:rm.id})});switchTab('daily',btn);};el.appendChild(t);el.appendChild(dn);el.appendChild(dl);body.appendChild(el);});
+    d.reminders.forEach(rm=>{const el=document.createElement('div');el.className='item-card';const t=document.createElement('span');t.style.flex='1';t.textContent='#'+rm.id+' '+rm.content+(rm.due_at?' ['+rm.due_at+']':'');const dn=document.createElement('button');dn.textContent='✓';dn.title='Tandai selesai';dn.onclick=async()=>{await fetch('/api/daily/reminders/done',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:rm.id})});switchTab('daily',btn);};const ed=document.createElement('button');ed.textContent='✎';ed.title='Edit pengingat';ed.onclick=async()=>{const nc=prompt('Edit pengingat:',rm.content);if(!nc||!nc.trim())return;const nd=prompt('Waktu (opsional):',rm.due_at||'');if(nd===null)return;await fetch('/api/daily/reminders/update',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:rm.id,content:nc.trim(),due_at:nd.trim()})});switchTab('daily',btn);};const dl=document.createElement('button');dl.textContent='🗑';dl.title='Hapus pengingat';dl.onclick=async()=>{if(!confirm('Hapus pengingat ini?'))return;await fetch('/api/daily/reminders/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:rm.id})});switchTab('daily',btn);};el.appendChild(t);el.appendChild(dn);el.appendChild(ed);el.appendChild(dl);body.appendChild(el);});
   }
   if (tab === 'memories') {
     const ab = document.createElement('div'); ab.style.cssText = 'display:flex;flex-direction:column;gap:6px;margin-bottom:4px;';
@@ -750,6 +751,13 @@ def _make_handler(app: SolusWebApp) -> type[BaseHTTPRequestHandler]:
                 try: nid = int(body.get("id"))
                 except (TypeError, ValueError): self._send_json({"error": "ID tidak valid"}, status=HTTPStatus.BAD_REQUEST); return
                 self._send_json({"ok": app.store.mark_note_done(nid)}); return
+            if path == "/api/daily/notes/update":
+                body = self._read_json()
+                try: nid = int(body.get("id"))
+                except (TypeError, ValueError): self._send_json({"error": "ID tidak valid"}, status=HTTPStatus.BAD_REQUEST); return
+                c = str(body.get("content") or "").strip()
+                if not c: self._send_json({"error": "Catatan kosong"}, status=HTTPStatus.BAD_REQUEST); return
+                self._send_json({"ok": app.store.update_note(nid, c)}); return
             if path == "/api/daily/notes/delete":
                 body = self._read_json()
                 try: nid = int(body.get("id"))
@@ -764,6 +772,14 @@ def _make_handler(app: SolusWebApp) -> type[BaseHTTPRequestHandler]:
                 try: rid = int(body.get("id"))
                 except (TypeError, ValueError): self._send_json({"error": "ID tidak valid"}, status=HTTPStatus.BAD_REQUEST); return
                 self._send_json({"ok": app.store.mark_reminder_done(rid)}); return
+            if path == "/api/daily/reminders/update":
+                body = self._read_json()
+                try: rid = int(body.get("id"))
+                except (TypeError, ValueError): self._send_json({"error": "ID tidak valid"}, status=HTTPStatus.BAD_REQUEST); return
+                c = str(body.get("content") or "").strip()
+                if not c: self._send_json({"error": "Pengingat kosong"}, status=HTTPStatus.BAD_REQUEST); return
+                due = body.get("due_at")
+                self._send_json({"ok": app.store.update_reminder(rid, c, str(due).strip() if due is not None else None)}); return
             if path == "/api/daily/reminders/delete":
                 body = self._read_json()
                 try: rid = int(body.get("id"))
@@ -796,6 +812,9 @@ def _make_handler(app: SolusWebApp) -> type[BaseHTTPRequestHandler]:
                     compass=compass,
                 )
                 pre_execs = []
+                if explicit_calc := extract_explicit_calc(user_text):
+                    pre_execs.append(app.toolset.execute("quick_calc", explicit_calc))
+                    needed_tools = [t for t in needed_tools if t != "quick_calc"]
                 if explicit_fact := extract_explicit_memory_save(user_text):
                     pre_execs.append(app.toolset.execute("memory_recall", f"save: personal | {explicit_fact}"))
                     needed_tools = [t for t in needed_tools if t != "memory_recall"]

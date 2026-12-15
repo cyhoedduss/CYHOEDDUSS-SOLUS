@@ -17,7 +17,7 @@ from solus.config import SolusConfig
 from solus.memory import MemoryStore
 from solus.runtime import LlamaServerManager, LocalLLMClient
 from solus.tools import DailyToolset, detect_needed_tools, parse_tool_call
-from solus.tools.daily import is_note_list_query, is_reminder_list_query, safe_calc
+from solus.tools.daily import extract_explicit_calc, extract_explicit_reminder_add, is_note_list_query, is_reminder_list_query, safe_calc
 from solus.web.server import SolusWebApp, create_web_server
 
 
@@ -37,6 +37,9 @@ class TestDailyTools(unittest.TestCase):
         self.assertFalse(is_note_list_query("catat beli kopi"))
         self.assertTrue(is_reminder_list_query("apa pengingat saya hari ini"))
         self.assertFalse(is_reminder_list_query("ingatkan saya rapat jam 9"))
+        self.assertEqual(extract_explicit_reminder_add("ingatkan saya rapat jam 9 malam"), "rapat | jam 9 malam")
+        self.assertEqual(extract_explicit_calc("hitung 25000 * 4"), "25000 * 4")
+        self.assertIsNone(extract_explicit_calc("2026"))
 
         parsed = parse_tool_call("[TOOL_CALL: note_list | add:Beli beras]")
         self.assertEqual(parsed, ("note_list", "add:Beli beras"))
@@ -138,6 +141,8 @@ class TestWebServer(unittest.TestCase):
                     self.assertTrue(n_add["ok"] and r_add["ok"])
                     dn = web_http.get(f"{base}/api/daily").json()
                     self.assertEqual((len(dn["notes"]), len(dn["reminders"])), (1, 1))
+                    self.assertTrue(web_http.post(f"{base}/api/daily/notes/update", json={"id": n_add["id"], "content": "Beli kopi arabika"}).json()["ok"])
+                    self.assertTrue(web_http.post(f"{base}/api/daily/reminders/update", json={"id": r_add["id"], "content": "Meeting tim", "due_at": "17:00"}).json()["ok"])
                     self.assertTrue(web_http.post(f"{base}/api/daily/notes/done", json={"id": n_add["id"]}).json()["ok"])
                     self.assertTrue(web_http.post(f"{base}/api/daily/reminders/done", json={"id": r_add["id"]}).json()["ok"])
                     self.assertTrue(web_http.post(f"{base}/api/memories", json={"category": "preference", "content": "Suka kerja malam"}).json()["ok"])
