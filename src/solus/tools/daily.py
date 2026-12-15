@@ -29,7 +29,13 @@ _ALLOWED_FUNCS = {
 }
 
 _TOOL_CALL_RE = re.compile(r"\[TOOL_CALL:\s*([a-z_]+)(?:\s*\|\s*([^\]]*))?\]", re.IGNORECASE)
-_MATH_HINT_RE = re.compile(r"\d+\s*[\+\-\*\/\%\^]\s*\d+")
+_MATH_HINT_RE = re.compile(r"\d+\s*[\+\-\*\/\%\^×÷xX]\s*\d+")
+_X_MUL_RE = re.compile(r"(?<=[\d\)\.])\s*[xX]\s*(?=[\d\(])")
+
+
+def _normalize_math_expr(text: str) -> str:
+    norm = text.replace("×", "*").replace("÷", "/")
+    return _X_MUL_RE.sub(" * ", norm)
 
 TOOL_DESCRIPTIONS: dict[str, str] = {
     "note_list": "note_list | add:<teks> ATAU list ATAU done:<id> ATAU del:<id>  (kelola catatan/to-do harian)",
@@ -41,7 +47,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
 
 def safe_calc(expression: str) -> str:
     """Safely evaluate basic arithmetic expressions via AST (no eval)."""
-    cleaned = expression.strip().replace("^", "**").replace(",", "")
+    cleaned = _normalize_math_expr(expression.strip()).replace("^", "**").replace(",", "")
     if not cleaned or len(cleaned) > 120:
         return "Ekspresi matematika tidak valid."
 
@@ -122,7 +128,7 @@ def extract_explicit_reminder_add(user_text: str) -> str | None:
 
 
 _EXPLICIT_CALC_RE = re.compile(
-    r"^(?:(?:tolong\s+)?(?:hitung(?:kan)?|kalkulasi(?:kan)?|berapa(?:\s+hasil)?)(?:\s+dari)?\s+)?([0-9\s\+\-\*\/\%\^\(\)\.,]+)$",
+    r"^(?:(?:tolong\s+)?(?:hitung(?:kan)?|kalkulasi(?:kan)?|berapa(?:\s+hasil)?)(?:\s+dari)?\s+)?([0-9\s\+\-\*\/\%\^\(\)\.,×÷xX]+)$",
     re.IGNORECASE,
 )
 
@@ -131,7 +137,7 @@ def extract_explicit_calc(user_text: str) -> str | None:
     m = _EXPLICIT_CALC_RE.match(user_text.strip().rstrip("?="))
     if not m:
         return None
-    expr = m.group(1).strip()
+    expr = _normalize_math_expr(m.group(1).strip())
     if not _MATH_HINT_RE.search(expr):
         return None
     return expr

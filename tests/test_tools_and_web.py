@@ -39,6 +39,10 @@ class TestDailyTools(unittest.TestCase):
         self.assertFalse(is_reminder_list_query("ingatkan saya rapat jam 9"))
         self.assertEqual(extract_explicit_reminder_add("ingatkan saya rapat jam 9 malam"), "rapat | jam 9 malam")
         self.assertEqual(extract_explicit_calc("hitung 25000 * 4"), "25000 * 4")
+        self.assertEqual(extract_explicit_calc("25000 x 4"), "25000 * 4")
+        self.assertEqual(extract_explicit_calc("100 ÷ 4"), "100 / 4")
+        self.assertEqual(safe_calc("25000 × 4"), "100000")
+        self.assertEqual(safe_calc("sqrt(144)"), "12")
         self.assertIsNone(extract_explicit_calc("2026"))
 
         parsed = parse_tool_call("[TOOL_CALL: note_list | add:Beli beras]")
