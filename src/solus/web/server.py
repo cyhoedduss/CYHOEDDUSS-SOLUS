@@ -20,7 +20,7 @@ from solus.memory import MemoryStore
 from solus.runtime import LlamaServerError, LlamaServerManager, LocalLLMClient
 from solus.session import ContextBuilder, SessionCompass, update_compass_and_memories
 from solus.tools import DailyToolset, detect_needed_tools, parse_tool_call
-from solus.tools.daily import extract_explicit_memory_save
+from solus.tools.daily import extract_explicit_memory_save, extract_explicit_note_add, extract_explicit_reminder_add
 
 HTML_PAGE = r"""<!doctype html>
 <html lang="id">
@@ -157,6 +157,7 @@ HTML_PAGE = r"""<!doctype html>
     }
     .copy-btn:hover { color: var(--gold-bright); border-color: var(--gold); }
     .chip-row { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+    .tool-note { margin-top: 6px; font-size: 11px; color: var(--gold-bright); opacity: 0.9; }
     .tool-chip {
       font-size: 11px; padding: 2px 8px; border-radius: 999px;
       background: var(--gold-soft); color: var(--gold-bright); border: 1px solid rgba(245,158,11,0.35);
@@ -259,6 +260,7 @@ function renderMarkdown(text) {
   h = h.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   h = h.replace(/\*([^*]+)\*/g, '<em>$1</em>');
   h = h.replace(/(?:^|\n)- ([^\n]+)/g, '\n• $1');
+  h = h.replace(/(?:^|\n)(✓ [^\n]+)/g, '<div class="tool-note">$1</div>');
   h = h.replace(/\n/g, '<br>');
   return h;
 }
@@ -398,22 +400,25 @@ async function switchTab(tab, btn) {
   body.innerHTML = '';
   if (tab === 'sessions') return loadSessions();
   if (tab === 'daily') {
-    const r = await fetch('/api/daily');
-    const d = await r.json();
-    body.innerHTML = '<strong>Catatan Harian</strong>';
-    if (!d.notes.length) body.innerHTML += '<div class="item-card">Belum ada catatan</div>';
-    d.notes.forEach(n => {
-      const el = document.createElement('div'); el.className = 'item-card';
-      el.textContent = '#' + n.id + ' ' + n.content;
-      body.appendChild(el);
-    });
-    const h = document.createElement('strong'); h.textContent = 'Pengingat'; body.appendChild(h);
-    if (!d.reminders.length) body.innerHTML += '<div class="item-card">Belum ada pengingat</div>';
-    d.reminders.forEach(rm => {
-      const el = document.createElement('div'); el.className = 'item-card';
-      el.textContent = '#' + rm.id + ' ' + rm.content + (rm.due_at ? ' [' + rm.due_at + ']' : '');
-      body.appendChild(el);
-    });
+    const nb=document.createElement('div'); nb.style.cssText='display:flex;gap:6px;margin-bottom:4px;';
+    const ni=document.createElement('input'); ni.placeholder='Tambah catatan baru...'; ni.style.cssText='flex:1;min-width:0;background:var(--panel-2);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:7px 9px;font-size:12.5px;';
+    const nbt=document.createElement('button'); nbt.className='primary'; nbt.textContent='+';
+    nbt.onclick=async()=>{const c=ni.value.trim();if(!c)return;await fetch('/api/daily/notes',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:c})});switchTab('daily',btn);};
+    nb.appendChild(ni); nb.appendChild(nbt); body.appendChild(nb);
+    const rb=document.createElement('div'); rb.style.cssText='display:flex;flex-direction:column;gap:6px;margin-bottom:6px;';
+    const ri=document.createElement('input'); ri.placeholder='Pengingat baru...'; ri.style.cssText='background:var(--panel-2);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:7px 9px;font-size:12.5px;';
+    const rr=document.createElement('div'); rr.style.cssText='display:flex;gap:6px;';
+    const di=document.createElement('input'); di.placeholder='Waktu (opsional)'; di.style.cssText='flex:1;min-width:0;background:var(--panel-2);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:6px 9px;font-size:12px;';
+    const rbt=document.createElement('button'); rbt.className='primary'; rbt.textContent='+ Pengingat';
+    rbt.onclick=async()=>{const c=ri.value.trim();if(!c)return;await fetch('/api/daily/reminders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:c,due_at:di.value.trim()})});switchTab('daily',btn);};
+    rr.appendChild(di); rr.appendChild(rbt); rb.appendChild(ri); rb.appendChild(rr); body.appendChild(rb);
+    const r=await fetch('/api/daily'); const d=await r.json();
+    const h1=document.createElement('strong'); h1.textContent='Catatan Harian'; body.appendChild(h1);
+    if(!d.notes.length) body.innerHTML+='<div class="item-card">Belum ada catatan</div>';
+    d.notes.forEach(n=>{const el=document.createElement('div');el.className='item-card';const t=document.createElement('span');t.style.flex='1';t.textContent='#'+n.id+' '+n.content;const dn=document.createElement('button');dn.textContent='✓';dn.onclick=async()=>{await fetch('/api/daily/notes/done',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:n.id})});switchTab('daily',btn);};el.appendChild(t);el.appendChild(dn);body.appendChild(el);});
+    const h2=document.createElement('strong'); h2.textContent='Pengingat'; body.appendChild(h2);
+    if(!d.reminders.length) body.innerHTML+='<div class="item-card">Belum ada pengingat</div>';
+    d.reminders.forEach(rm=>{const el=document.createElement('div');el.className='item-card';const t=document.createElement('span');t.style.flex='1';t.textContent='#'+rm.id+' '+rm.content+(rm.due_at?' ['+rm.due_at+']':'');const dn=document.createElement('button');dn.textContent='✓';dn.onclick=async()=>{await fetch('/api/daily/reminders/done',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:rm.id})});switchTab('daily',btn);};el.appendChild(t);el.appendChild(dn);body.appendChild(el);});
   }
   if (tab === 'memories') {
     const ab = document.createElement('div'); ab.style.cssText = 'display:flex;flex-direction:column;gap:6px;margin-bottom:4px;';
@@ -705,6 +710,24 @@ def _make_handler(app: SolusWebApp) -> type[BaseHTTPRequestHandler]:
                 try: mid = int(body.get("id"))
                 except (TypeError, ValueError): self._send_json({"error": "ID tidak valid"}, status=HTTPStatus.BAD_REQUEST); return
                 self._send_json({"ok": app.store.delete_memory(mid)}); return
+            if path == "/api/daily/notes":
+                body = self._read_json(); c = str(body.get("content") or "").strip()
+                if not c: self._send_json({"error": "Catatan kosong"}, status=HTTPStatus.BAD_REQUEST); return
+                self._send_json({"ok": True, "id": app.store.add_note(c)}); return
+            if path == "/api/daily/notes/done":
+                body = self._read_json()
+                try: nid = int(body.get("id"))
+                except (TypeError, ValueError): self._send_json({"error": "ID tidak valid"}, status=HTTPStatus.BAD_REQUEST); return
+                self._send_json({"ok": app.store.mark_note_done(nid)}); return
+            if path == "/api/daily/reminders":
+                body = self._read_json(); c = str(body.get("content") or "").strip()
+                if not c: self._send_json({"error": "Pengingat kosong"}, status=HTTPStatus.BAD_REQUEST); return
+                self._send_json({"ok": True, "id": app.store.add_reminder(c, str(body.get("due_at") or "").strip())}); return
+            if path == "/api/daily/reminders/done":
+                body = self._read_json()
+                try: rid = int(body.get("id"))
+                except (TypeError, ValueError): self._send_json({"error": "ID tidak valid"}, status=HTTPStatus.BAD_REQUEST); return
+                self._send_json({"ok": app.store.mark_reminder_done(rid)}); return
             if path == "/api/models/use":
                 body = self._read_json()
                 try:
@@ -731,9 +754,20 @@ def _make_handler(app: SolusWebApp) -> type[BaseHTTPRequestHandler]:
                     user_text=user_text,
                     compass=compass,
                 )
+                pre_execs = []
+                if explicit_fact := extract_explicit_memory_save(user_text):
+                    pre_execs.append(app.toolset.execute("memory_recall", f"save: personal | {explicit_fact}"))
+                    needed_tools = [t for t in needed_tools if t != "memory_recall"]
+                if explicit_note := extract_explicit_note_add(user_text):
+                    pre_execs.append(app.toolset.execute("note_list", f"add: {explicit_note}"))
+                    needed_tools = [t for t in needed_tools if t != "note_list"]
+                if explicit_rem := extract_explicit_reminder_add(user_text):
+                    pre_execs.append(app.toolset.execute("reminder", f"add: {explicit_rem}"))
+                    needed_tools = [t for t in needed_tools if t != "reminder"]
+                for ex in pre_execs:
+                    messages.insert(-1, {"role": "system", "content": f"[Info sistem: {ex.result}. Konfirmasikan dengan singkat tanpa format TOOL_CALL.]"})
                 if needed_tools:
-                    tool_prompt = app.toolset.build_tool_prompt(needed_tools)
-                    messages.insert(-1, {"role": "system", "content": tool_prompt})
+                    messages.insert(-1, {"role": "system", "content": app.toolset.build_tool_prompt(needed_tools)})
 
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -741,19 +775,14 @@ def _make_handler(app: SolusWebApp) -> type[BaseHTTPRequestHandler]:
                 self.end_headers()
 
                 def emit(obj: dict[str, Any]) -> None:
-                    line = f"data: {json.dumps(obj, ensure_ascii=False)}\n\n".encode("utf-8")
-                    self.wfile.write(line)
+                    self.wfile.write(f"data: {json.dumps(obj, ensure_ascii=False)}\n\n".encode("utf-8"))
                     self.wfile.flush()
 
                 try:
                     reply_parts: list[str] = []
                     last_tps: float | None = None
-                    explicit_fact = extract_explicit_memory_save(user_text)
-                    if explicit_fact:
-                        exec_res = app.toolset.execute("memory_recall", f"save: personal | {explicit_fact}")
-                        emit({"tool": asdict(exec_res)})
-                        messages.insert(-1, {"role": "system", "content": f"[Info sistem: {exec_res.result}. Konfirmasikan dengan singkat bahwa kamu sudah mengingatnya.]"})
-                        needed_tools = [t for t in needed_tools if t != "memory_recall"]
+                    for ex in pre_execs:
+                        emit({"tool": asdict(ex)})
 
                     if needed_tools:
                         first = app.client.chat(messages, mode="precise")
@@ -783,6 +812,10 @@ def _make_handler(app: SolusWebApp) -> type[BaseHTTPRequestHandler]:
                                 last_tps = chunk.tokens_per_second
                                 emit({"tps": last_tps})
 
+                    if pre_execs:
+                        notices = "\n".join(f"✓ {ex.result}" for ex in pre_execs)
+                        reply_parts.append("\n" + notices)
+                        emit({"delta": "\n" + notices})
                     assistant_text = "".join(reply_parts)
                     app.store.append_message(sid, "user", user_text)
                     app.store.append_message(sid, "assistant", assistant_text)

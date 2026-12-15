@@ -125,6 +125,13 @@ class TestWebServer(unittest.TestCase):
                     self.assertEqual(chat_res.status_code, 200)
                     self.assertIn("Halo Partner!", chat_res.text)
 
+                    n_add = web_http.post(f"{base}/api/daily/notes", json={"content": "Beli biji kopi"}).json()
+                    r_add = web_http.post(f"{base}/api/daily/reminders", json={"content": "Meeting tim", "due_at": "16:00"}).json()
+                    self.assertTrue(n_add["ok"] and r_add["ok"])
+                    dn = web_http.get(f"{base}/api/daily").json()
+                    self.assertEqual((len(dn["notes"]), len(dn["reminders"])), (1, 1))
+                    self.assertTrue(web_http.post(f"{base}/api/daily/notes/done", json={"id": n_add["id"]}).json()["ok"])
+                    self.assertTrue(web_http.post(f"{base}/api/daily/reminders/done", json={"id": r_add["id"]}).json()["ok"])
                     self.assertTrue(web_http.post(f"{base}/api/memories", json={"category": "preference", "content": "Suka kerja malam"}).json()["ok"])
                     mems = web_http.get(f"{base}/api/memories").json()["memories"]
                     self.assertEqual(len(mems), 1)

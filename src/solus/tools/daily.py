@@ -89,6 +89,18 @@ def extract_explicit_memory_save(user_text: str) -> str | None:
     fact = m.group(1).strip().rstrip(".")
     return fact if len(fact) >= 3 else None
 
+_EXPLICIT_NOTE_RE = re.compile(r"^(?:tolong\s+)?(?:catat(?:kan)?|tambah\s+catatan|buat\s+catatan)[:\s,]+(.+)$", re.IGNORECASE)
+_EXPLICIT_REMINDER_RE = re.compile(r"^(?:tolong\s+)?(?:ingatkan(?:\s+saya|\s+aku)?|buat\s+pengingat|tambah\s+pengingat)[:\s,]+(.+)$", re.IGNORECASE)
+
+def extract_explicit_note_add(user_text: str) -> str | None:
+    if extract_explicit_memory_save(user_text): return None
+    m = _EXPLICIT_NOTE_RE.match(user_text.strip())
+    return m.group(1).strip().rstrip(".") if m and len(m.group(1).strip().rstrip(".")) >= 2 else None
+
+def extract_explicit_reminder_add(user_text: str) -> str | None:
+    m = _EXPLICIT_REMINDER_RE.match(user_text.strip())
+    return m.group(1).strip().rstrip(".") if m and len(m.group(1).strip().rstrip(".")) >= 2 else None
+
 def detect_needed_tools(user_text: str) -> list[str]:
     """Return only relevant tool names based on lightweight intent signals."""
     low = user_text.lower()
