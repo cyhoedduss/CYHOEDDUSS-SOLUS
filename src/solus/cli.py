@@ -11,7 +11,9 @@ from solus import __version__
 from solus.config import MODEL_CATALOG, SolusConfig, find_catalog_model
 from solus.memory import MemoryStore
 from solus.runtime import LlamaServerError, LlamaServerManager, LocalLLMClient
+import hashlib
 from solus.session import ContextBuilder, SessionCompass, update_compass_and_memories
+from solus.session.compass import extract_auto_memory_fact
 from solus.tools import DailyToolset, detect_needed_tools, parse_tool_call
 from solus.tools.daily import (
     extract_explicit_calc,
@@ -306,6 +308,11 @@ def main(argv: list[str] | None = None) -> int:
                 assistant_text = "".join(reply_parts)
                 store.append_message(state["session_id"], "user", user_text)
                 store.append_message(state["session_id"], "assistant", assistant_text)
+                if not pre_execs:
+                    auto_fact = extract_auto_memory_fact(user_text)
+                    if auto_fact:
+                        digest = hashlib.sha1(auto_fact.lower().encode("utf-8")).hexdigest()[:6]
+                        store.upsert_memory(key=f"auto_{digest}", content=auto_fact, category="personal")
                 threading.Thread(
                     target=update_compass_and_memories,
                     kwargs={

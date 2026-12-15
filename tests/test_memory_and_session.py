@@ -207,5 +207,56 @@ class TestContextBuilderAndCompass(unittest.TestCase):
             store.close()
 
 
+    def test_supersede_and_distinct_preferences(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = MemoryStore(Path(tmp) / "solus.db")
+            store.upsert_memory(key="fav_1", content="Partner suka musik rock", category="preference")
+            store.upsert_memory(key="fav_2", content="Partner suka musik dangdut", category="preference")
+            store.upsert_memory(key="fav_3", content="Partner menyukai musik pop", category="preference")
+            store.upsert_memory(key="fav_4", content="Partner menyukai musik rap", category="preference")
+            items = store.list_memories(limit=10)
+            self.assertEqual(len(items), 4)
+
+            store.upsert_memory(key="kopi_1", content="Partner suka kopi", category="preference")
+            store.upsert_memory(key="kopi_2", content="Partner sudah tidak suka kopi", category="preference")
+            contents = [m.content for m in store.list_memories(limit=10)]
+            self.assertNotIn("Partner suka kopi", contents)
+            self.assertIn("Partner sudah tidak suka kopi", contents)
+
+            from solus.session.compass import extract_auto_memory_fact
+            self.assertEqual(extract_auto_memory_fact("saya juga suka musik dangdut"), "Partner suka musik dangdut")
+            self.assertEqual(extract_auto_memory_fact("saya sudah tidak suka musik dangdut"), "Partner sudah tidak suka musik dangdut")
+
+            store.upsert_memory(key="kota_1", content="Partner tinggal di Bandung", category="personal")
+            store.upsert_memory(key="kota_2", content="Partner pindah ke Jakarta", category="personal")
+            contents2 = [m.content for m in store.list_memories(limit=10)]
+            self.assertIn("Partner pindah ke Jakarta", contents2)
+            self.assertNotIn("Partner tinggal di Bandung", contents2)
+            store.close()
+
+    def test_cross_session_first_turn_and_active_session_search(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = MemoryStore(Path(tmp) / "solus.db")
+            store.ensure_session("s1", "Sesi Lama")
+            store.update_compass("s1", {"topic": "Proyek SOLUS", "open_thread": "Optimasi memori"})
+            store.ensure_session("s2", "Obrolan Baru")
+
+            builder = ContextBuilder(store=store, window_turns=2)
+            msgs_new = builder.build_messages("s2", "Halo selamat malam", SessionCompass())
+            self.assertNotIn("[Sesi Sebelumnya:", msgs_new[-2]["content"])
+
+            msgs_cont = builder.build_messages("s2", "Lanjutkan pembahasan kemarin", SessionCompass())
+            self.assertIn("Proyek SOLUS", msgs_cont[-2]["content"])
+
+            for i in range(6):
+                role = "user" if i % 2 == 0 else "assistant"
+                txt = "Kita bahas arsitektur database SQLite kemarin" if i == 0 else f"pesan rutin {i}"
+                store.append_message("s2", role, txt)
+            hits = store.search_messages("arsitektur SQLite", session_id="s2", limit=3, skip_recent=4)
+            self.assertEqual(len(hits), 1)
+            self.assertIn("SQLite", hits[0]["content"])
+            store.close()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass, field
@@ -12,9 +13,9 @@ from solus.memory.store import MemoryItem, MemoryStore
 from solus.runtime.client import LocalLLMClient
 
 BASE_PERSONA_PROMPT = (
-    "Kamu adalah SOLUS, asisten AI offline milik Partner. "
-    "Jawab singkat, langsung ke inti dalam bahasa Indonesia (1-2 kalimat untuk tanya jawab sederhana). "
-    "Sapa pengguna sebagai Partner; jangan menyebut dirimu 'Saya' untuk fakta milik Partner. "
+    "Kamu adalah SOLUS, asisten AI offline. "
+    "Jawab singkat, langsung ke inti dalam bahasa Indonesia (1-2 kalimat). "
+    "Jika menjawab tentang pengguna, selalu gunakan kata 'Anda' (contoh: 'Anda menyukai ...'), JANGAN gunakan 'Saya'. "
     "Dilarang basa-basi atau mengarang fakta."
 )
 _OWNER_PRONOUN_RE = re.compile(r"^\s*(?:saya|aku|gue|gw)\b", re.IGNORECASE)
@@ -36,6 +37,23 @@ _EPHEMERAL_MEM_RE = re.compile(
     r"\b(?:saat\s+ini|pukul\s+\d|jam\s+\d{1,2}[.:]\d{2}|hari\s+ini|sekarang)\b",
     re.IGNORECASE,
 )
+
+
+_AUTO_FACT_RE = re.compile(
+    r"^(?:sekarang\s+)?(?:saya|aku|gue|gw)\s+(?:juga\s+)?(?:sudah\s+)?(?:tidak\s+|bukan\s+|gak\s+|nggak\s+)?(?:suka|menyukai|senang|hobi|tinggal|pindah|kerja|bekerja|punya|alergi|pakai|memakai)\b.+",
+    re.IGNORECASE,
+)
+
+
+def extract_auto_memory_fact(user_text: str) -> str | None:
+    """Deterministically extract a clean declarative personal fact from user_text."""
+    stripped = user_text.strip().rstrip(".!")
+    if not stripped or _QUESTION_RE.search(stripped) or _EPHEMERAL_MEM_RE.search(stripped):
+        return None
+    if _AUTO_FACT_RE.match(stripped):
+        cleaned = re.sub(r"\s+juga\s+", " ", stripped, count=1, flags=re.IGNORECASE)
+        return _format_owner_fact(cleaned)
+    return None
 
 
 def _should_extract_memory(user_text: str, allow_memory_extract: bool) -> bool:
@@ -116,11 +134,22 @@ class ContextBuilder:
 
         return "\n\n".join(parts)
 
+    _CONTINUE_SIGNAL_RE = re.compile(
+        r"\b(?:lanjut(?:kan)?|sambung|tadi|kemarin|sebelumnya|bahas\s+lagi)\b",
+        re.IGNORECASE,
+    )
+    _PAST_SESSION_RE = re.compile(
+        r"\b(?:tadi|sebelumnya|pernah\s+bahas|sempat\s+bahas|di\s+atas|awal\s+tadi|ingat\s+gak|inget\s+gak)\b",
+        re.IGNORECASE,
+    )
+
     def build_dynamic_context(
         self,
         user_text: str,
         compass: SessionCompass,
         now: datetime | None = None,
+        session_id: str | None = None,
+        is_first_turn: bool = False,
     ) -> str:
         """Layer 2: Rolling Session Compass + FTS5 pre-fetched owner memories + local time."""
         blocks: list[str] = []
@@ -141,11 +170,23 @@ class ContextBuilder:
                     seen_ids.add(extra.id)
         non_profile = [m for m in recalled if m.category != "profile"]
         if non_profile:
-            mem_lines = [f"- ({m.category}) {_format_owner_fact(m.content)}" for m in non_profile]
-            blocks.append(
-                "[Fakta tentang Partner (PENGGUNA, bukan dirimu SOLUS) — jawab HANYA yang ditanyakan, "
-                "jangan tambahkan fakta lain yang tidak ditanyakan:]\n" + "\n".join(mem_lines)
-            )
+            neg_re = re.compile(r"\b(?:tidak|bukan|gak|nggak|enggak|tak)\b", re.IGNORECASE)
+            def _as_anda(s: str) -> str:
+                return re.sub(r"^\s*(?:Partner|saya|aku|gue|gw)\b", "Anda", s.strip(), count=1, flags=re.IGNORECASE)
+            pos_lines = [f"- {_as_anda(m.content)}" for m in non_profile if not neg_re.search(m.content)]
+            neg_lines = [f"- {_as_anda(m.content)}" for m in non_profile if neg_re.search(m.content)]
+            parts_mem: list[str] = []
+            if pos_lines:
+                parts_mem.append(
+                    "[Hal yang Anda sukai / berlaku saat ini — jawab singkat mulai dengan 'Anda ...':]\n"
+                    + "\n".join(pos_lines)
+                )
+            if neg_lines:
+                parts_mem.append(
+                    "[Hal yang Anda TIDAK sukai / sudah berhenti — sebutkan persis dari daftar ini jika ditanya:]\n"
+                    + "\n".join(neg_lines)
+                )
+            blocks.append("\n".join(parts_mem))
         elif any(w in low_q for w in ("saya", "aku", "gue", "gw")) and low_q.strip().endswith("?"):
             blocks.append("[Fakta tentang Partner: belum ada data tersimpan. Katakan belum tahu, dilarang mengarang.]")
 
@@ -159,6 +200,28 @@ class ContextBuilder:
                 blocks.append("[Pengingat Aktif Partner]\n" + "\n".join(
                     f"- #{r.id} {r.content}" + (f" ({r.due_at})" if r.due_at else "") for r in rems[:10]
                 ))
+
+        if is_first_turn and session_id and self._CONTINUE_SIGNAL_RE.search(user_text):
+            prev = self.store.get_previous_session_context(exclude_session_id=session_id)
+            if prev:
+                parts = []
+                if prev.get("topic"):
+                    parts.append(f"Topik: {prev['topic']}")
+                if prev.get("open_thread"):
+                    parts.append(f"Fokus terakhir: {prev['open_thread']}")
+                if parts:
+                    blocks.append("[Sesi Sebelumnya: " + " | ".join(parts) + "]")
+
+        if session_id and not is_first_turn and self._PAST_SESSION_RE.search(user_text):
+            msg_hits = self.store.search_messages(
+                user_text,
+                session_id=session_id,
+                limit=3,
+                skip_recent=self.window_turns * 2,
+            )
+            if msg_hits:
+                lines = [f"- ({h['role']}) {h['content']}" for h in msg_hits]
+                blocks.append("[Cuplikan Obrolan Sebelumnya di Sesi Ini]\n" + "\n".join(lines))
 
         return "\n\n".join(blocks)
 
@@ -177,7 +240,14 @@ class ContextBuilder:
         recent = self.store.get_recent_messages(session_id, limit=self.window_turns * 2)
         messages.extend(recent)
 
-        dynamic = self.build_dynamic_context(user_text, compass, now=now)
+        is_first_turn = (not recent) and compass.is_empty()
+        dynamic = self.build_dynamic_context(
+            user_text,
+            compass,
+            now=now,
+            session_id=session_id,
+            is_first_turn=is_first_turn,
+        )
         messages.append({"role": "system", "content": dynamic})
         messages.append({"role": "user", "content": user_text})
         return messages
@@ -235,15 +305,27 @@ def update_compass_and_memories(
             store.update_compass(session_id, updated.to_dict())
             compass = updated
 
+        auto_fact = extract_auto_memory_fact(user_text) if should_extract else None
         new_mem = data.get("new_memory") if should_extract else None
-        if isinstance(new_mem, dict) and new_mem.get("content"):
+        if auto_fact:
+            digest = hashlib.sha1(auto_fact.lower().encode("utf-8")).hexdigest()[:6]
+            store.upsert_memory(key=f"auto_{digest}", content=auto_fact, category="personal")
+        elif isinstance(new_mem, dict) and new_mem.get("content"):
             mem_content = str(new_mem["content"]).strip()
             if mem_content and not _EPHEMERAL_MEM_RE.search(mem_content):
-                key = str(new_mem.get("key") or f"fact_{len(user_text)}")
+                norm_content = _format_owner_fact(mem_content)
+                raw_key = str(new_mem.get("key") or "fact").strip().lower().replace(" ", "_")
+                digest = hashlib.sha1(norm_content.lower().encode("utf-8")).hexdigest()[:6]
+                key = f"{raw_key}_{digest}"
                 category = str(new_mem.get("category") or "personal")
-                store.upsert_memory(key=key, content=_format_owner_fact(mem_content), category=category)
+                store.upsert_memory(key=key, content=norm_content, category=category)
         return compass
     except Exception:
+        if should_extract:
+            auto_fact = extract_auto_memory_fact(user_text)
+            if auto_fact:
+                digest = hashlib.sha1(auto_fact.lower().encode("utf-8")).hexdigest()[:6]
+                store.upsert_memory(key=f"auto_{digest}", content=auto_fact, category="personal")
         if not compass.topic:
             compass.topic = user_text[:80].strip()
         compass.open_thread = user_text[:100].strip()

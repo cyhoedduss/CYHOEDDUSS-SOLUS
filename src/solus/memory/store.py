@@ -34,6 +34,19 @@ def _normalize_memory_text(text: str) -> str:
     return " ".join(tokens)
 
 
+_CHANGE_WORDS = frozenset({
+    "sekarang", "kini", "pindah", "ganti", "ubah", "berhenti",
+    "sudah", "lagi", "dulu",
+})
+
+_EXCLUSIVE_SLOTS: dict[str, frozenset[str]] = {
+    "residence": frozenset({"tinggal", "domisili", "alamat", "menetap", "pindah", "kota"}),
+    "work": frozenset({"kerja", "bekerja", "pekerjaan", "profesi", "kantor", "jabatan"}),
+    "device": frozenset({"hp", "ponsel", "handphone", "laptop", "perangkat", "device"}),
+    "name": frozenset({"nama", "dipanggil", "panggilan"}),
+}
+
+
 def _are_memories_similar(a: str, b: str) -> bool:
     na = _normalize_memory_text(a)
     nb = _normalize_memory_text(b)
@@ -45,19 +58,48 @@ def _are_memories_similar(a: str, b: str) -> bool:
     tb = nb.split()
     if (set(ta) & _NEGATION_WORDS) != (set(tb) & _NEGATION_WORDS):
         return False
-    if SequenceMatcher(None, na, nb).ratio() >= 0.85:
-        return True
     sa, sb = set(ta), set(tb)
+    ca = sa - _STOPWORDS
+    cb = sb - _STOPWORDS
+    ratio = SequenceMatcher(None, na, nb).ratio()
+    if ratio >= 0.93:
+        return True
+    if (ca - cb) and (cb - ca):
+        return False
+    if ratio >= 0.85:
+        return True
     if len(sa) >= 3 and len(sb) >= 3:
         if (len(sa & sb) / len(sa | sb)) >= 0.82:
             return True
-    ca = sa - _STOPWORDS
-    cb = sb - _STOPWORDS
     if len(ca) >= 2 and len(cb) >= 2:
         shorter, longer = (ca, cb) if len(ca) <= len(cb) else (cb, ca)
         if shorter <= longer:
             return True
     return False
+
+
+def _classify_supersede(old_text: str, new_text: str) -> str | None:
+    """Return 'negate' if new_text retracts old_text, 'replace' if exclusive slot update, else None."""
+    na = _normalize_memory_text(old_text)
+    nb = _normalize_memory_text(new_text)
+    if not na or not nb or na == nb:
+        return None
+    sa = set(na.split())
+    sb = set(nb.split())
+
+    neg_a = sa & _NEGATION_WORDS
+    neg_b = sb & _NEGATION_WORDS
+    if bool(neg_a) != bool(neg_b) and (sb & _CHANGE_WORDS):
+        ignored = _STOPWORDS | _NEGATION_WORDS | _CHANGE_WORDS | {"partner"}
+        core_a = sa - ignored
+        core_b = sb - ignored
+        if core_a and core_a == core_b:
+            return "negate" if neg_b else "replace"
+
+    for slot_words in _EXCLUSIVE_SLOTS.values():
+        if (sa & slot_words) and (sb & slot_words):
+            return "replace"
+    return None
 
 
 _QUERY_STOPWORDS = _STOPWORDS | frozenset({
@@ -272,6 +314,22 @@ class MemoryStore:
                     "SELECT id, category, content, importance FROM owner_memories ORDER BY importance DESC, updated_at DESC, id ASC"
                 ).fetchall()
                 for row in existing_rows:
+                    action = _classify_supersede(row["content"], clean_content)
+                    if action in {"negate", "replace"}:
+                        if row["category"] == "profile" and clean_cat != "profile":
+                            continue
+                        merged_cat = clean_cat if clean_cat != "general" else row["category"]
+                        merged_imp = max(int(row["importance"]), importance)
+                        self._conn.execute(
+                            """
+                            UPDATE owner_memories
+                            SET key = ?, category = ?, content = ?, importance = ?, updated_at = ?
+                            WHERE id = ?
+                            """,
+                            (clean_key, merged_cat, clean_content, merged_imp, now, row["id"]),
+                        )
+                        return
+                for row in existing_rows:
                     if _are_memories_similar(row["content"], clean_content):
                         merged_cat = clean_cat if row["category"] == "general" and clean_cat != "general" else row["category"]
                         merged_content = clean_content if len(clean_content) > len(row["content"]) else row["content"]
@@ -473,6 +531,75 @@ class MemoryStore:
                     "UPDATE sessions SET updated_at = ? WHERE session_id = ?",
                     (now, session_id),
                 )
+
+    def get_previous_session_context(self, exclude_session_id: str) -> dict[str, str] | None:
+        """Return topic/open_thread from the most recent prior session with a non-empty compass."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT title, compass_json
+                FROM sessions
+                WHERE session_id != ? AND compass_json != '{}'
+                ORDER BY updated_at DESC
+                LIMIT 5
+                """,
+                (exclude_session_id,),
+            ).fetchall()
+            for r in rows:
+                data = json.loads(r["compass_json"] or "{}")
+                topic = str(data.get("topic") or "").strip()
+                open_thread = str(data.get("open_thread") or "").strip()
+                if topic or open_thread:
+                    return {
+                        "title": str(r["title"] or ""),
+                        "topic": topic,
+                        "open_thread": open_thread,
+                    }
+            return None
+
+    def search_messages(
+        self,
+        query: str,
+        session_id: str,
+        limit: int = 3,
+        skip_recent: int = 8,
+    ) -> list[dict[str, str]]:
+        """Search older encrypted messages within the active session only."""
+        raw_tokens = re.findall(r"[0-9A-Za-z_]{2,}", query.lower())
+        q_tokens: set[str] = set()
+        for t in raw_tokens:
+            if t in _QUERY_STOPWORDS:
+                continue
+            q_tokens.add(t)
+            for suf in ("kan", "nya", "an", "i"):
+                if len(t) > len(suf) + 2 and t.endswith(suf):
+                    q_tokens.add(t[: -len(suf)])
+                    break
+        if not q_tokens:
+            return []
+
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT role, content_enc
+                FROM messages
+                WHERE session_id = ?
+                ORDER BY id DESC
+                LIMIT 150
+                """,
+                (session_id,),
+            ).fetchall()
+            older = rows[skip_recent:] if skip_recent > 0 else rows
+            scored: list[tuple[int, str, str]] = []
+            for r in older:
+                plain = self._decrypt(r["content_enc"])
+                msg_tokens = set(re.findall(r"[0-9A-Za-z_]{2,}", plain.lower()))
+                hits = len(q_tokens & msg_tokens)
+                if hits > 0:
+                    snippet = plain.strip().replace("\n", " ")[:140]
+                    scored.append((hits, r["role"], snippet))
+            scored.sort(key=lambda x: x[0], reverse=True)
+            return [{"role": role, "content": snip} for _, role, snip in scored[:limit]]
 
     def get_recent_messages(self, session_id: str, limit: int = 12) -> list[dict[str, str]]:
         with self._lock:

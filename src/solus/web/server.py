@@ -18,7 +18,9 @@ from solus import __version__
 from solus.config import MODEL_CATALOG, SolusConfig, find_catalog_model
 from solus.memory import MemoryStore
 from solus.runtime import LlamaServerError, LlamaServerManager, LocalLLMClient
+import hashlib
 from solus.session import ContextBuilder, SessionCompass, update_compass_and_memories
+from solus.session.compass import extract_auto_memory_fact
 from solus.tools import DailyToolset, detect_needed_tools, parse_tool_call
 from solus.tools.daily import (
     extract_explicit_calc,
@@ -1039,6 +1041,14 @@ def _make_handler(app: SolusWebApp) -> type[BaseHTTPRequestHandler]:
                             notices = "\n".join(f"✓ {ex.result}" for ex in pre_execs)
                             reply_parts.append("\n" + notices)
                             emit({"delta": "\n" + notices})
+                    if not pre_execs:
+                        auto_fact = extract_auto_memory_fact(user_text)
+                        if auto_fact:
+                            digest = hashlib.sha1(auto_fact.lower().encode("utf-8")).hexdigest()[:6]
+                            app.store.upsert_memory(key=f"auto_{digest}", content=auto_fact, category="personal")
+                            notice = f"\n\n✓ Memori tersimpan [personal]: {auto_fact}"
+                            reply_parts.append(notice)
+                            emit({"delta": notice})
                     assistant_text = "".join(reply_parts)
                     app.store.append_message(sid, "user", user_text)
                     app.store.append_message(sid, "assistant", assistant_text)
