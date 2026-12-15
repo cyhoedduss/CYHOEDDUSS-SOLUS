@@ -219,6 +219,11 @@ class MemoryStore:
             for r in rows
         ]
 
+    def delete_memory(self, memory_id: int) -> bool:
+        with self._conn:
+            cur = self._conn.execute("DELETE FROM owner_memories WHERE id = ?", (memory_id,))
+            return cur.rowcount > 0
+
     def search_memories(self, query: str, limit: int = 3) -> list[MemoryItem]:
         """Fast FTS5 search for pre-fetching relevant owner context."""
         fts_query = _sanitize_fts_query(query)

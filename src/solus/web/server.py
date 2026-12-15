@@ -20,12 +20,13 @@ from solus.memory import MemoryStore
 from solus.runtime import LlamaServerError, LlamaServerManager, LocalLLMClient
 from solus.session import ContextBuilder, SessionCompass, update_compass_and_memories
 from solus.tools import DailyToolset, detect_needed_tools, parse_tool_call
+from solus.tools.daily import extract_explicit_memory_save
 
 HTML_PAGE = r"""<!doctype html>
 <html lang="id">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, interactive-widget=resizes-content" />
   <title>CYHOEDDUSS-SOLUS</title>
   <style>
     :root {
@@ -415,14 +416,22 @@ async function switchTab(tab, btn) {
     });
   }
   if (tab === 'memories') {
-    const r = await fetch('/api/memories');
-    const d = await r.json();
-    body.innerHTML = '<strong>Memori Pemilik</strong>';
+    const ab = document.createElement('div'); ab.style.cssText = 'display:flex;flex-direction:column;gap:6px;margin-bottom:4px;';
+    const cs = document.createElement('select'); cs.style.cssText = 'background:var(--panel-2);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:6px;font-size:12px;';
+    [['personal','Pribadi (personal)'],['preference','Preferensi (preference)'],['work','Pekerjaan (work)'],['profile','Profil (profile)']].forEach(([v,l])=>{const o=document.createElement('option');o.value=v;o.textContent=l;cs.appendChild(o);});
+    const mi = document.createElement('input'); mi.placeholder = 'Tulis fakta baru tentang kamu...'; mi.style.cssText = 'background:var(--panel-2);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:7px 9px;font-size:12.5px;';
+    const sb = document.createElement('button'); sb.className = 'primary'; sb.textContent = '+ Simpan Memori';
+    sb.onclick = async () => { const c = mi.value.trim(); if (!c) return; await fetch('/api/memories',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({category:cs.value,content:c})}); switchTab('memories',btn); };
+    ab.appendChild(cs); ab.appendChild(mi); ab.appendChild(sb); body.appendChild(ab);
+    const r = await fetch('/api/memories'); const d = await r.json();
+    const h = document.createElement('strong'); h.textContent = 'Memori Pemilik'; body.appendChild(h);
     if (!d.memories.length) body.innerHTML += '<div class="item-card">Belum ada memori tersimpan</div>';
     d.memories.forEach(m => {
       const el = document.createElement('div'); el.className = 'item-card';
-      el.textContent = '[' + m.category + '] ' + m.content;
-      body.appendChild(el);
+      const t = document.createElement('span'); t.style.flex = '1'; t.textContent = '[' + m.category + '] ' + m.content;
+      const dl = document.createElement('button'); dl.textContent = '🗑'; dl.title = 'Hapus memori';
+      dl.onclick = async () => { if (!confirm('Hapus memori ini?')) return; await fetch('/api/memories/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:m.id})}); switchTab('memories',btn); };
+      el.appendChild(t); el.appendChild(dl); body.appendChild(el);
     });
   }
   if (tab === 'models') {
@@ -437,7 +446,16 @@ async function switchTab(tab, btn) {
           method:'POST', headers:{'Content-Type':'application/json'},
           body: JSON.stringify({model: m.name})
         });
-        refreshStatus();
+        if (window.visualViewport) {
+  const _syncVp = () => {
+    document.body.style.height = window.visualViewport.height + 'px';
+    const box = document.getElementById('messages');
+    if (box) box.scrollTop = box.scrollHeight;
+  };
+  window.visualViewport.addEventListener('resize', _syncVp);
+  document.getElementById('prompt').addEventListener('focus', () => setTimeout(_syncVp, 150));
+}
+refreshStatus();
         toggleSidebar(false);
       };
       card.appendChild(btnUse);
@@ -674,6 +692,19 @@ def _make_handler(app: SolusWebApp) -> type[BaseHTTPRequestHandler]:
                 self._send_json({"ok": app.store.delete_session(body.get("session_id", ""))})
                 return
 
+            if path == "/api/memories":
+                body = self._read_json()
+                c = str(body.get("content") or "").strip()
+                if not c: self._send_json({"error": "Isi memori kosong"}, status=HTTPStatus.BAD_REQUEST); return
+                cat = str(body.get("category") or "personal").strip().lower()
+                key = str(body.get("key") or "").strip() or "_".join(c.lower().split()[:6])[:40]
+                app.store.upsert_memory(key=key, content=c, category=cat, importance=2)
+                self._send_json({"ok": True}); return
+            if path == "/api/memories/delete":
+                body = self._read_json()
+                try: mid = int(body.get("id"))
+                except (TypeError, ValueError): self._send_json({"error": "ID tidak valid"}, status=HTTPStatus.BAD_REQUEST); return
+                self._send_json({"ok": app.store.delete_memory(mid)}); return
             if path == "/api/models/use":
                 body = self._read_json()
                 try:
@@ -717,6 +748,12 @@ def _make_handler(app: SolusWebApp) -> type[BaseHTTPRequestHandler]:
                 try:
                     reply_parts: list[str] = []
                     last_tps: float | None = None
+                    explicit_fact = extract_explicit_memory_save(user_text)
+                    if explicit_fact:
+                        exec_res = app.toolset.execute("memory_recall", f"save: personal | {explicit_fact}")
+                        emit({"tool": asdict(exec_res)})
+                        messages.insert(-1, {"role": "system", "content": f"[Info sistem: {exec_res.result}. Konfirmasikan dengan singkat bahwa kamu sudah mengingatnya.]"})
+                        needed_tools = [t for t in needed_tools if t != "memory_recall"]
 
                     if needed_tools:
                         first = app.client.chat(messages, mode="precise")

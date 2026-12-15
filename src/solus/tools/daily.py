@@ -78,6 +78,17 @@ def safe_calc(expression: str) -> str:
         return f"Gagal menghitung: {exc}"
 
 
+_EXPLICIT_SAVE_RE = re.compile(
+    r"^(?:tolong\s+)?(?:ingat\s+bahwa|ingat\s+ya|inget\s+ya|tolong\s+ingat(?:\s+bahwa)?|simpan\s+memori|simpan\s+tentang\s+saya|catat\s+tentang\s+saya)[:\s,]+(.+)$",
+    re.IGNORECASE,
+)
+
+def extract_explicit_memory_save(user_text: str) -> str | None:
+    m = _EXPLICIT_SAVE_RE.match(user_text.strip())
+    if not m: return None
+    fact = m.group(1).strip().rstrip(".")
+    return fact if len(fact) >= 3 else None
+
 def detect_needed_tools(user_text: str) -> list[str]:
     """Return only relevant tool names based on lightweight intent signals."""
     low = user_text.lower()
@@ -94,7 +105,7 @@ def detect_needed_tools(user_text: str) -> list[str]:
     if any(k in low for k in ("ingatkan", "pengingat", "reminder", "jadwal", "agenda")):
         needed.append("reminder")
 
-    if any(k in low for k in ("ingat gak", "pernah cerita", "cari memori", "arsip", "dulu aku")):
+    if any(k in low for k in ("ingat gak", "pernah cerita", "cari memori", "arsip", "dulu aku", "ingat bahwa", "inget ya", "tolong ingat", "simpan memori", "simpan tentang saya", "catat tentang saya")):
         needed.append("memory_recall")
 
     return needed
@@ -185,6 +196,14 @@ class DailyToolset:
             return ToolExecution(name, arg, f"Pengingat aktif: {formatted}")
 
         if name == "memory_recall":
+            if arg.lower().startswith("save:"):
+                body = arg[5:].strip()
+                cat, content = [p.strip() for p in body.split("|", 1)] if "|" in body else ("personal", body)
+                if not content: return ToolExecution(name, arg, "Isi memori tidak boleh kosong.")
+                cc = cat.lower() if cat.lower() in {"personal", "work", "preference", "profile", "general"} else "personal"
+                key = re.sub(r"[^a-z0-9]+", "_", content.lower()).strip("_")[:40] or "fact"
+                self.store.upsert_memory(key=key, content=content, category=cc, importance=2)
+                return ToolExecution(name, arg, f"Memori tersimpan [{cc}]: {content}")
             hits = self.store.search_memories(arg, limit=5)
             if not hits:
                 return ToolExecution(name, arg, "Tidak ditemukan memori terkait kata kunci tersebut.")
