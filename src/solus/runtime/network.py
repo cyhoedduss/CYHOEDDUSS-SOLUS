@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import json
 import os
 import secrets
 import shutil
@@ -87,14 +88,21 @@ def make_remote_http_client(target_url: str = "") -> httpx.Client:
 
 
 def get_tailscale_ip() -> str | None:
-    """Return the active IPv4 Tailscale address (100.x.y.z) if connected."""
+    """Return the active IPv4 Tailscale address (100.x.y.z) only when Running."""
     if not has_tailscale():
         return None
-    rc, out, _ = _run_ts(["ip", "-4"], timeout=5.0)
-    if rc == 0 and out:
-        first = out.splitlines()[0].strip()
-        if first:
-            return first
+    rc, out, _ = _run_ts(["status", "--json"], timeout=5.0)
+    if rc != 0 or not out:
+        return None
+    try:
+        data = json.loads(out)
+        if data.get("BackendState") != "Running":
+            return None
+        for ip in data.get("TailscaleIPs") or []:
+            if isinstance(ip, str) and "." in ip:
+                return ip
+    except Exception:
+        pass
     return None
 
 
@@ -133,12 +141,11 @@ def tailscale_up() -> tuple[bool, str]:
 
 
 def tailscale_down() -> tuple[bool, str]:
-    """Bring Tailscale connection down cleanly."""
+    """Bring Tailscale connection down and stop userspace daemon."""
     if not has_tailscale():
         return False, "Tailscale belum terpasang."
-    rc, out, err = _run_ts(["down"], timeout=10.0)
-    if rc != 0:
-        return False, err or out or "Gagal mematikan Tailscale."
+    _run_ts(["down"], timeout=8.0)
+    subprocess.run(["pkill", "-x", "tailscaled"], capture_output=True)
     return True, "Tailscale dimatikan."
 
 
