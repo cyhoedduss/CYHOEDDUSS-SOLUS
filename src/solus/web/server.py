@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 import httpx
 
 from solus import __version__
-from solus.config import MODEL_CATALOG, SolusConfig, find_catalog_model
+from solus.config import DEFAULT_PERSONA_PROMPT, MODEL_CATALOG, SolusConfig, find_catalog_model
 from solus.memory import MemoryStore
 from solus.runtime import LlamaServerError, LlamaServerManager, LocalLLMClient
 from solus.runtime.network import generate_pin, get_network_status, make_remote_http_client, tailscale_down, tailscale_up
@@ -129,9 +129,9 @@ HTML_PAGE = r"""<!doctype html>
       aside { position: absolute; top: 0; bottom: 0; left: 0; transform: translateX(-100%); }
       aside.open { transform: translateX(0); box-shadow: 8px 0 28px rgba(0,0,0,0.65); }
     }
-    .side-tabs { display: flex; border-bottom: 1px solid var(--border); background: #120f0b; }
+    .side-tabs { display: flex; flex-wrap: wrap; border-bottom: 1px solid var(--border); background: #120f0b; }
     .side-tabs button {
-      flex: 1; border: none; border-radius: 0; padding: 10px 4px;
+      flex: 1 1 33.3%; border: none; border-radius: 0; padding: 9px 4px;
       background: transparent; color: var(--muted); font-size: 12px; font-weight: 600;
     }
     .side-tabs button.active { color: var(--gold-bright); border-bottom: 2px solid var(--gold); }
@@ -218,6 +218,7 @@ HTML_PAGE = r"""<!doctype html>
         <button class="active" onclick="switchTab('sessions', this)">Sesi</button>
         <button onclick="switchTab('daily', this)">Harian</button>
         <button onclick="switchTab('memories', this)">Memori</button>
+        <button onclick="switchTab('persona', this)">Persona</button>
         <button onclick="switchTab('models', this)">Model</button>
         <button onclick="switchTab('network', this)">Jaringan</button>
       </div>
@@ -553,6 +554,65 @@ async function switchTab(tab, btn) {
     }
     body.appendChild(cliCard);
   }
+  if (tab === 'persona') {
+    const r = await fetch('/api/persona');
+    const d = await r.json();
+    const hdr = document.createElement('div');
+    hdr.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px;';
+    const badge = document.createElement('span');
+    badge.className = 'mem-badge';
+    badge.textContent = d.is_custom ? 'Custom' : 'Default';
+    const lbl = document.createElement('span');
+    lbl.style.cssText = 'font-size:12px;color:var(--muted);flex:1;';
+    lbl.textContent = 'System Prompt Persona';
+    hdr.appendChild(lbl);
+    hdr.appendChild(badge);
+    body.appendChild(hdr);
+
+    const ta = document.createElement('textarea');
+    ta.rows = 7;
+    ta.style.cssText = 'width:100%;min-height:140px;max-height:260px;resize:vertical;font-size:12.5px;line-height:1.45;';
+    ta.value = d.persona || '';
+    body.appendChild(ta);
+
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:6px;';
+    const saveBtn = document.createElement('button');
+    saveBtn.className = 'primary';
+    saveBtn.style.flex = '1';
+    saveBtn.textContent = 'Simpan';
+    saveBtn.onclick = async () => {
+      const txt = ta.value.trim();
+      if (!txt) { alert('Persona tidak boleh kosong'); return; }
+      const res = await fetch('/api/persona', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({persona: txt})
+      });
+      const out = await res.json();
+      if (!out.ok) { alert(out.error || 'Gagal menyimpan persona'); return; }
+      switchTab('persona', btn);
+    };
+    const resetBtn = document.createElement('button');
+    resetBtn.textContent = 'Reset Default';
+    resetBtn.onclick = async () => {
+      if (!confirm('Kembalikan persona ke default SOLUS?')) return;
+      await fetch('/api/persona', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({reset: true})
+      });
+      switchTab('persona', btn);
+    };
+    row.appendChild(saveBtn);
+    row.appendChild(resetBtn);
+    body.appendChild(row);
+
+    const hint = document.createElement('div');
+    hint.style.cssText = 'font-size:11px;color:var(--muted);line-height:1.45;';
+    hint.textContent = 'Langsung berlaku di pesan berikutnya tanpa restart model. Pertahankan aturan "Anda" vs "Saya" agar pembacaan memori tetap akurat.';
+    body.appendChild(hint);
+  }
   if (tab === 'models') {
     const r = await fetch('/api/models');
     const d = await r.json();
@@ -790,6 +850,7 @@ class SolusWebApp:
             store=store,
             window_turns=4,
             active_model_name=active_name,
+            persona_provider=config.get_persona_prompt,
         )
         self.toolset = DailyToolset(store=store)
         self.shutdown_event = threading.Event()
@@ -1026,6 +1087,16 @@ def _make_handler(app: SolusWebApp) -> type[BaseHTTPRequestHandler]:
                 self._send_json({"memories": [asdict(m) for m in app.store.list_memories(limit=100)]})
                 return
 
+            if path == "/api/persona":
+                self._send_json(
+                    {
+                        "persona": app.config.get_persona_prompt(),
+                        "default": DEFAULT_PERSONA_PROMPT,
+                        "is_custom": app.config.persona_path.is_file(),
+                    }
+                )
+                return
+
             if path == "/api/models":
                 active_name = app.manager.active_model.name if app.manager.active_model else None
                 discovered = app.config.discover_models()
@@ -1238,6 +1309,26 @@ def _make_handler(app: SolusWebApp) -> type[BaseHTTPRequestHandler]:
                 try: rid = int(body.get("id"))
                 except (TypeError, ValueError): self._send_json({"error": "ID tidak valid"}, status=HTTPStatus.BAD_REQUEST); return
                 self._send_json({"ok": app.store.delete_reminder(rid)}); return
+            if path == "/api/persona":
+                body = self._read_json()
+                if body.get("reset"):
+                    persona = app.config.reset_persona_prompt()
+                else:
+                    raw = str(body.get("persona") or "").strip()
+                    if not raw:
+                        self._send_json({"ok": False, "error": "Persona kosong"}, status=HTTPStatus.BAD_REQUEST)
+                        return
+                    persona = app.config.set_persona_prompt(raw)
+                self._send_json(
+                    {
+                        "ok": True,
+                        "persona": persona,
+                        "default": DEFAULT_PERSONA_PROMPT,
+                        "is_custom": app.config.persona_path.is_file(),
+                    }
+                )
+                return
+
             if path == "/api/models/use":
                 body = self._read_json()
                 try:

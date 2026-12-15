@@ -11,6 +11,14 @@ from pathlib import Path
 import httpx
 
 
+DEFAULT_PERSONA_PROMPT = (
+    "Kamu adalah SOLUS, asisten AI offline. "
+    "Jawab singkat, langsung ke inti dalam bahasa Indonesia (1-2 kalimat). "
+    "Jika menjawab tentang pengguna, selalu gunakan kata 'Anda' (contoh: 'Anda menyukai ...'), JANGAN gunakan 'Saya'. "
+    "Dilarang basa-basi atau mengarang fakta."
+)
+
+
 @dataclass(frozen=True)
 class SamplingPreset:
     """Sampling parameters tuned for lightweight quantized local models."""
@@ -233,6 +241,35 @@ class SolusConfig:
         """Persist preferred model filename across restarts."""
         self.ensure_dirs()
         self.active_model_pref_path.write_text(Path(filename).name, encoding="utf-8")
+
+    @property
+    def persona_path(self) -> Path:
+        assert self.data_dir is not None
+        return self.data_dir / "persona.txt"
+
+    def get_persona_prompt(self) -> str:
+        """Return custom persona prompt if set, otherwise DEFAULT_PERSONA_PROMPT."""
+        path = self.persona_path
+        if path.is_file():
+            text = path.read_text(encoding="utf-8").strip()
+            if text:
+                return text
+        return DEFAULT_PERSONA_PROMPT
+
+    def set_persona_prompt(self, text: str) -> str:
+        """Persist custom persona prompt (or reset to default when blank/identical)."""
+        cleaned = str(text or "").strip()
+        if not cleaned or cleaned == DEFAULT_PERSONA_PROMPT:
+            return self.reset_persona_prompt()
+        self.ensure_dirs()
+        self.persona_path.write_text(cleaned, encoding="utf-8")
+        return cleaned
+
+    def reset_persona_prompt(self) -> str:
+        """Remove custom persona override and restore DEFAULT_PERSONA_PROMPT."""
+        if self.persona_path.is_file():
+            self.persona_path.unlink()
+        return DEFAULT_PERSONA_PROMPT
 
     @property
     def remote_config_path(self) -> Path:

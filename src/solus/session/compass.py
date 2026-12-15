@@ -6,18 +6,15 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, field
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
+from solus.config import DEFAULT_PERSONA_PROMPT
 from solus.memory.store import MemoryItem, MemoryStore
 from solus.runtime.client import LocalLLMClient
 
-BASE_PERSONA_PROMPT = (
-    "Kamu adalah SOLUS, asisten AI offline. "
-    "Jawab singkat, langsung ke inti dalam bahasa Indonesia (1-2 kalimat). "
-    "Jika menjawab tentang pengguna, selalu gunakan kata 'Anda' (contoh: 'Anda menyukai ...'), JANGAN gunakan 'Saya'. "
-    "Dilarang basa-basi atau mengarang fakta."
-)
+BASE_PERSONA_PROMPT = DEFAULT_PERSONA_PROMPT
 _OWNER_PRONOUN_RE = re.compile(r"^\s*(?:saya|aku|gue|gw)\b", re.IGNORECASE)
 
 
@@ -116,14 +113,17 @@ class ContextBuilder:
         store: MemoryStore,
         window_turns: int = 6,
         active_model_name: str | None = None,
+        persona_provider: Callable[[], str] | None = None,
     ) -> None:
         self.store = store
         self.window_turns = window_turns
         self.active_model_name = active_model_name
+        self.persona_provider = persona_provider
 
     def build_static_prefix(self) -> str:
         """Layer 1: Stable personality + core owner profile (cached across turns)."""
-        parts = [BASE_PERSONA_PROMPT]
+        persona = (self.persona_provider() if self.persona_provider else BASE_PERSONA_PROMPT).strip() or BASE_PERSONA_PROMPT
+        parts = [persona]
         if self.active_model_name:
             parts.append(f"Model lokal yang sedang kamu gunakan: {self.active_model_name}.")
 

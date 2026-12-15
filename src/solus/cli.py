@@ -224,6 +224,7 @@ def main(argv: list[str] | None = None) -> int:
         store=store,
         window_turns=4,
         active_model_name=active_name,
+        persona_provider=config.get_persona_prompt,
     )
     toolset = DailyToolset(store=store)
     state = {"mode": "chat", "session_id": session_id}
