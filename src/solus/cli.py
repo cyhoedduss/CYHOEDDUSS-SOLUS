@@ -1,9 +1,10 @@
-"""Interactive terminal CLI and Web UI launcher for CYHOEDDUSS-SOLUS."""
+"""Launcher for CYHOEDDUSS-SOLUS (auto-starts server + browser by default, --cli for terminal)."""
 
 from __future__ import annotations
 
 import argparse
 import sys
+import threading
 import uuid
 
 from solus import __version__
@@ -82,7 +83,7 @@ def handle_slash_command(
 
     if cmd == "/compass":
         block = compass.to_prompt_block()
-        print(block if block else "[SOLUS] Kompas Sesi masih kosong (sesi baru).")
+        print(block if block else "[SOLUS] Ringkasan sesi masih kosong (sesi baru).")
         return True, compass
 
     if cmd == "/new":
@@ -114,7 +115,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", help="Nama file GGUF di folder models")
     parser.add_argument("--port", type=int, help="Port lokal llama-server")
     parser.add_argument("--ctx", type=int, help="Ukuran context window")
-    parser.add_argument("--web", action="store_true", help="Jalankan antarmuka Web UI lokal")
+    parser.add_argument("--cli", action="store_true", help="Jalankan di mode terminal CLI saja")
+    parser.add_argument("--no-browser", action="store_true", help="Jangan buka browser otomatis")
     parser.add_argument("--web-port", type=int, default=8765, help="Port Web UI (default: 8765)")
     args = parser.parse_args(argv)
 
@@ -131,26 +133,38 @@ def main(argv: list[str] | None = None) -> int:
     client = LocalLLMClient(config)
 
     print(f"CYHOEDDUSS-SOLUS v{__version__}")
+    active_name = config.default_model
     try:
         active = manager.start(model_name=args.model)
+        active_name = active.name
         print(f"Model aktif: {active.name} | endpoint: {config.base_url}")
     except LlamaServerError as exc:
         print(f"[Peringatan] {exc}")
 
-    if args.web:
+    if not args.cli:
         try:
             app = SolusWebApp(config=config, store=store, manager=manager, client=client)
-            run_web_server(app, host=config.host, port=args.web_port)
+            run_web_server(
+                app,
+                host=config.host,
+                port=args.web_port,
+                auto_open=not args.no_browser,
+            )
         finally:
             client.close()
             manager.close()
             store.close()
+            print("[SOLUS] Semua server lokal dimatikan. Sampai jumpa, Partner!")
         return 0
 
     session_id = uuid.uuid4().hex[:12]
     session_rec = store.ensure_session(session_id)
     compass = SessionCompass.from_dict(session_rec.compass)
-    context_builder = ContextBuilder(store=store, window_turns=6)
+    context_builder = ContextBuilder(
+        store=store,
+        window_turns=6,
+        active_model_name=active_name,
+    )
     toolset = DailyToolset(store=store)
     state = {"mode": "chat", "session_id": session_id}
 
@@ -219,20 +233,25 @@ def main(argv: list[str] | None = None) -> int:
                 assistant_text = "".join(reply_parts)
                 store.append_message(state["session_id"], "user", user_text)
                 store.append_message(state["session_id"], "assistant", assistant_text)
-                compass = update_compass_and_memories(
-                    client=client,
-                    store=store,
-                    session_id=state["session_id"],
-                    compass=compass,
-                    user_text=user_text,
-                    assistant_text=assistant_text,
-                )
+                threading.Thread(
+                    target=update_compass_and_memories,
+                    kwargs={
+                        "client": client,
+                        "store": store,
+                        "session_id": state["session_id"],
+                        "compass": compass,
+                        "user_text": user_text,
+                        "assistant_text": assistant_text,
+                    },
+                    daemon=True,
+                ).start()
             except Exception as exc:
                 print(f"\n[Error] Gagal terhubung ke llama-server: {exc}")
     finally:
         client.close()
         manager.close()
         store.close()
+        print("[SOLUS] Server lokal dimatikan.")
 
     return 0
 

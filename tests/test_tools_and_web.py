@@ -49,7 +49,7 @@ class TestDailyTools(unittest.TestCase):
 
 
 class TestWebServer(unittest.TestCase):
-    def test_web_endpoints_and_sse_chat(self) -> None:
+    def test_web_endpoints_sse_chat_and_shutdown(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cfg = SolusConfig(home_dir=Path(tmp))
             cfg.ensure_dirs()
@@ -102,6 +102,7 @@ class TestWebServer(unittest.TestCase):
                     home = web_http.get(f"{base}/")
                     self.assertEqual(home.status_code, 200)
                     self.assertIn("CYHOEDDUSS-SOLUS", home.text)
+                    self.assertIn("/api/shutdown", home.text)
 
                     st = web_http.get(f"{base}/api/status").json()
                     self.assertTrue(st["healthy"])
@@ -122,6 +123,10 @@ class TestWebServer(unittest.TestCase):
                     )
                     self.assertEqual(chat_res.status_code, 200)
                     self.assertIn("Halo Partner!", chat_res.text)
+
+                    shut = web_http.post(f"{base}/api/shutdown")
+                    self.assertEqual(shut.status_code, 200)
+                    self.assertTrue(app.shutdown_event.is_set())
             finally:
                 server.shutdown()
                 server.server_close()

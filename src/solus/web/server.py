@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
+import threading
 import uuid
+import webbrowser
 from dataclasses import asdict
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -21,116 +25,188 @@ HTML_PAGE = r"""<!doctype html>
 <html lang="id">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
   <title>CYHOEDDUSS-SOLUS</title>
   <style>
     :root {
-      --bg: #0f1115;
-      --panel: #171a21;
-      --panel-2: #1f242d;
-      --border: #2a303c;
-      --text: #e9edf5;
-      --muted: #98a2b3;
-      --accent: #eab308;
-      --accent-soft: rgba(234, 179, 8, 0.14);
+      --bg: #0c0a08;
+      --panel: #15120e;
+      --panel-2: #1e1913;
+      --border: #2e261d;
+      --text: #f3ede4;
+      --muted: #a69885;
+      --gold: #f59e0b;
+      --gold-bright: #fbbf24;
+      --bronze: #b45309;
+      --gold-soft: rgba(245, 158, 11, 0.14);
       --ok: #22c55e;
       --warn: #f59e0b;
+      --danger: #ef4444;
     }
     * { box-sizing: border-box; }
-    body {
-      margin: 0; background: var(--bg); color: var(--text);
-      font-family: system-ui, -apple-system, sans-serif;
+    html, body {
+      margin: 0; padding: 0; background: var(--bg); color: var(--text);
+      font-family: system-ui, -apple-system, Segoe UI, sans-serif;
       height: 100dvh; display: flex; flex-direction: column; overflow: hidden;
     }
     header {
-      display: flex; align-items: center; justify-content: space-between;
-      padding: 10px 14px; background: var(--panel); border-bottom: 1px solid var(--border);
-      gap: 10px;
+      background: linear-gradient(180deg, #1a1510 0%, var(--panel) 100%);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 12px 8px;
+      display: flex; flex-direction: column; gap: 6px;
+      flex-shrink: 0;
     }
-    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: 0.4px; }
-    .brand span.badge {
-      font-size: 11px; padding: 2px 8px; border-radius: 999px;
-      background: var(--accent-soft); color: var(--accent); border: 1px solid rgba(234,179,8,0.35);
+    .header-top {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
     }
-    .telemetry { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
-    .pill { padding: 3px 8px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--border); }
-    .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; background: var(--warn); }
-    .dot.on { background: var(--ok); }
+    .brand {
+      display: flex; align-items: center; gap: 8px; min-width: 0;
+    }
+    .brand-title {
+      font-weight: 700; font-size: 15px; letter-spacing: 0.5px;
+      color: var(--gold-bright); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .badge-offline {
+      font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px;
+      background: var(--gold-soft); color: var(--gold-bright);
+      border: 1px solid rgba(245, 158, 11, 0.4); flex-shrink: 0;
+    }
+    .header-sub {
+      display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted);
+      overflow-x: auto; scrollbar-width: none; white-space: nowrap;
+    }
+    .header-sub::-webkit-scrollbar { display: none; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 2px 8px; border-radius: 999px;
+      background: var(--panel-2); border: 1px solid var(--border); flex-shrink: 0;
+    }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
+    .dot.on { background: var(--ok); box-shadow: 0 0 6px rgba(34,197,94,0.6); }
     button {
       background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
-      border-radius: 8px; padding: 6px 10px; cursor: pointer; font-size: 13px;
+      border-radius: 8px; padding: 6px 10px; cursor: pointer; font-size: 12.5px;
+      transition: border-color 0.15s ease, background 0.15s ease;
     }
-    button:hover { border-color: var(--accent); }
-    button.primary { background: var(--accent); color: #111; border-color: var(--accent); font-weight: 600; }
+    button:hover { border-color: var(--gold); }
+    button.primary {
+      background: linear-gradient(135deg, var(--gold) 0%, var(--bronze) 100%);
+      color: #120e0a; border-color: var(--gold); font-weight: 700;
+    }
+    button.danger {
+      border-color: rgba(239, 68, 68, 0.45); color: #fca5a5;
+      padding: 5px 10px; font-size: 12px; flex-shrink: 0;
+    }
+    .icon-btn {
+      padding: 5px 9px; font-size: 15px; line-height: 1; flex-shrink: 0;
+    }
     .main { flex: 1; display: flex; position: relative; overflow: hidden; }
+    .backdrop {
+      display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.55); z-index: 15;
+    }
+    .backdrop.show { display: block; }
     aside {
-      width: 290px; background: var(--panel); border-right: 1px solid var(--border);
-      display: flex; flex-direction: column; transition: transform 0.2s ease; z-index: 20;
+      width: 285px; background: var(--panel); border-right: 1px solid var(--border);
+      display: flex; flex-direction: column; transition: transform 0.22s ease; z-index: 20;
     }
     @media (max-width: 780px) {
       aside { position: absolute; top: 0; bottom: 0; left: 0; transform: translateX(-100%); }
-      aside.open { transform: translateX(0); }
+      aside.open { transform: translateX(0); box-shadow: 8px 0 28px rgba(0,0,0,0.65); }
     }
-    .side-tabs { display: flex; border-bottom: 1px solid var(--border); }
-    .side-tabs button { flex: 1; border: none; border-radius: 0; padding: 10px 6px; background: transparent; color: var(--muted); }
-    .side-tabs button.active { color: var(--accent); border-bottom: 2px solid var(--accent); }
+    .side-tabs { display: flex; border-bottom: 1px solid var(--border); background: #120f0b; }
+    .side-tabs button {
+      flex: 1; border: none; border-radius: 0; padding: 10px 4px;
+      background: transparent; color: var(--muted); font-size: 12px; font-weight: 600;
+    }
+    .side-tabs button.active { color: var(--gold-bright); border-bottom: 2px solid var(--gold); }
     .side-body { flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
     .item-card {
-      padding: 8px 10px; border-radius: 8px; background: var(--panel-2); border: 1px solid var(--border);
-      font-size: 13px; display: flex; justify-content: space-between; align-items: center; gap: 6px;
+      padding: 9px 10px; border-radius: 9px; background: var(--panel-2);
+      border: 1px solid var(--border); font-size: 13px;
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
     }
-    .item-card.active { border-color: var(--accent); }
-    .chat-wrap { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+    .item-card.active { border-color: var(--gold); background: rgba(245, 158, 11, 0.08); }
+    .item-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+    .chat-wrap { flex: 1; display: flex; flex-direction: column; overflow: hidden; min-width: 0; }
     .compass-bar {
-      padding: 6px 14px; font-size: 12px; color: var(--muted);
-      background: rgba(23,26,33,0.7); border-bottom: 1px solid var(--border);
+      padding: 6px 12px; font-size: 11.5px; color: var(--muted);
+      background: rgba(21, 18, 14, 0.85); border-bottom: 1px solid var(--border);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
-    .messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
-    .msg { max-width: 82%; padding: 10px 14px; border-radius: 12px; line-height: 1.5; font-size: 14px; }
-    .msg.user { align-self: flex-end; background: var(--accent-soft); border: 1px solid rgba(234,179,8,0.35); }
-    .msg.assistant { align-self: flex-start; background: var(--panel); border: 1px solid var(--border); }
+    .messages { flex: 1; overflow-y: auto; padding: 14px 12px; display: flex; flex-direction: column; gap: 12px; }
+    .msg {
+      max-width: 88%; padding: 10px 13px; border-radius: 13px;
+      line-height: 1.52; font-size: 14px; position: relative; word-wrap: break-word;
+    }
+    .msg.user {
+      align-self: flex-end;
+      background: linear-gradient(135deg, rgba(245, 158, 11, 0.18), rgba(180, 83, 9, 0.16));
+      border: 1px solid rgba(245, 158, 11, 0.4);
+    }
+    .msg.assistant {
+      align-self: flex-start; background: var(--panel); border: 1px solid var(--border);
+    }
+    .msg-actions {
+      display: flex; justify-content: flex-end; margin-top: 6px;
+    }
+    .copy-btn {
+      font-size: 11px; padding: 2px 8px; color: var(--muted);
+      background: transparent; border: 1px solid var(--border); border-radius: 6px;
+    }
+    .copy-btn:hover { color: var(--gold-bright); border-color: var(--gold); }
     .chip-row { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
     .tool-chip {
       font-size: 11px; padding: 2px 8px; border-radius: 999px;
-      background: var(--panel-2); color: var(--accent); border: 1px solid var(--border);
+      background: var(--gold-soft); color: var(--gold-bright); border: 1px solid rgba(245,158,11,0.35);
     }
     .composer {
-      padding: 10px 14px; background: var(--panel); border-top: 1px solid var(--border);
-      display: flex; gap: 8px; align-items: flex-end;
+      padding: 10px 12px; background: var(--panel); border-top: 1px solid var(--border);
+      display: flex; gap: 8px; align-items: flex-end; flex-shrink: 0;
     }
     textarea {
       flex: 1; resize: none; background: var(--panel-2); color: var(--text);
       border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px;
-      font-family: inherit; font-size: 14px; min-height: 42px; max-height: 140px;
+      font-family: inherit; font-size: 14px; min-height: 42px; max-height: 130px; outline: none;
     }
-    pre { background: #0b0d11; padding: 8px; border-radius: 8px; overflow-x: auto; }
-    code { font-family: ui-monospace, monospace; font-size: 12.5px; }
+    textarea:focus { border-color: var(--gold); }
+    pre {
+      background: #090806; border: 1px solid var(--border);
+      padding: 9px; border-radius: 8px; overflow-x: auto; margin: 6px 0;
+    }
+    code { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12.5px; color: var(--gold-bright); }
+    pre code { color: var(--text); }
+    ul { margin: 4px 0 4px 18px; padding: 0; }
   </style>
 </head>
 <body>
   <header>
-    <div class="brand">
-      <button onclick="toggleSidebar()">☰</button>
-      <span>CYHOEDDUSS-SOLUS</span>
-      <span class="badge">OFFLINE</span>
+    <div class="header-top">
+      <div class="brand">
+        <button class="icon-btn" onclick="toggleSidebar()" aria-label="Menu">☰</button>
+        <span class="brand-title">CYHOEDDUSS-SOLUS</span>
+        <span class="badge-offline">OFFLINE</span>
+      </div>
+      <button class="danger" onclick="shutdownServer()">Keluar</button>
     </div>
-    <div class="telemetry">
+    <div class="header-sub">
       <span class="pill"><span id="srvDot" class="dot"></span><span id="srvText">...</span></span>
       <span class="pill" id="modelPill">model: -</span>
       <span class="pill" id="tpsPill">0 tok/s</span>
     </div>
   </header>
+  <div id="backdrop" class="backdrop" onclick="toggleSidebar(false)"></div>
   <div class="main">
     <aside id="sidebar">
       <div class="side-tabs">
         <button class="active" onclick="switchTab('sessions', this)">Sesi</button>
         <button onclick="switchTab('daily', this)">Harian</button>
+        <button onclick="switchTab('memories', this)">Memori</button>
         <button onclick="switchTab('models', this)">Model</button>
       </div>
       <div id="sideBody" class="side-body"></div>
     </aside>
     <div class="chat-wrap">
-      <div id="compassBar" class="compass-bar">Kompas Sesi: siap mengobrol</div>
+      <div id="compassBar" class="compass-bar">Topik: siap mengobrol</div>
       <div id="messages" class="messages"></div>
       <div class="composer">
         <textarea id="input" rows="1" placeholder="Tulis pesan ke SOLUS..." onkeydown="onKey(event)"></textarea>
@@ -142,8 +218,12 @@ HTML_PAGE = r"""<!doctype html>
 let currentSession = null;
 let currentTab = 'sessions';
 
-function toggleSidebar() {
-  document.getElementById('sidebar').classList.toggle('open');
+function toggleSidebar(force) {
+  const sb = document.getElementById('sidebar');
+  const bd = document.getElementById('backdrop');
+  const open = typeof force === 'boolean' ? force : !sb.classList.contains('open');
+  sb.classList.toggle('open', open);
+  bd.classList.toggle('show', open);
 }
 
 function escapeHtml(s) {
@@ -156,6 +236,7 @@ function renderMarkdown(text) {
   h = h.replace(/`([^`]+)`/g, '<code>$1</code>');
   h = h.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   h = h.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+  h = h.replace(/(?:^|\n)- ([^\n]+)/g, '\n• $1');
   h = h.replace(/\n/g, '<br>');
   return h;
 }
@@ -179,9 +260,33 @@ function appendMsg(role, text, tools=[]) {
   body.className = 'msg-body';
   body.innerHTML = renderMarkdown(text);
   div.appendChild(body);
+
+  if (role === 'assistant') {
+    const actions = document.createElement('div');
+    actions.className = 'msg-actions';
+    const copyBtn = document.createElement('button');
+    copyBtn.className = 'copy-btn';
+    copyBtn.textContent = 'Salin';
+    copyBtn.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(body.innerText);
+        copyBtn.textContent = 'Tersalin ✓';
+        setTimeout(() => copyBtn.textContent = 'Salin', 1500);
+      } catch (_) {}
+    };
+    actions.appendChild(copyBtn);
+    div.appendChild(actions);
+  }
+
   box.appendChild(div);
   box.scrollTop = box.scrollHeight;
   return body;
+}
+
+async function shutdownServer() {
+  if (!confirm('Matikan server SOLUS & bebaskan RAM sekarang?')) return;
+  try { await fetch('/api/shutdown', {method: 'POST'}); } catch (_) {}
+  document.body.innerHTML = '<div style="margin:auto;text-align:center;padding:24px;"><h2 style="color:#fbbf24;">SOLUS Dimatikan</h2><p style="color:#a69885;">Server lokal dan model sudah ditutup dengan aman. Tab ini boleh ditutup.</p></div>';
 }
 
 async function refreshStatus() {
@@ -209,9 +314,9 @@ async function loadSessions() {
       const card = document.createElement('div');
       card.className = 'item-card' + (s.session_id === currentSession ? ' active' : '');
       const title = document.createElement('span');
+      title.className = 'item-title';
       title.textContent = s.title;
-      title.style.cursor = 'pointer';
-      title.onclick = () => selectSession(s.session_id);
+      title.onclick = () => { selectSession(s.session_id); toggleSidebar(false); };
       const ren = document.createElement('button');
       ren.textContent = '✎';
       ren.onclick = async () => {
@@ -253,8 +358,8 @@ async function loadMessages() {
   d.messages.forEach(m => appendMsg(m.role, m.content));
   const c = d.compass || {};
   document.getElementById('compassBar').textContent = c.topic
-    ? 'Kompas Sesi: ' + c.topic + (c.open_thread ? ' · Fokus: ' + c.open_thread : '')
-    : 'Kompas Sesi: siap mengobrol';
+    ? 'Topik: ' + c.topic + (c.open_thread ? ' · Fokus: ' + c.open_thread : '')
+    : 'Topik: siap mengobrol';
 }
 
 async function switchTab(tab, btn) {
@@ -267,16 +372,29 @@ async function switchTab(tab, btn) {
   if (tab === 'daily') {
     const r = await fetch('/api/daily');
     const d = await r.json();
-    body.innerHTML = '<strong>Catatan</strong>';
+    body.innerHTML = '<strong>Catatan Harian</strong>';
+    if (!d.notes.length) body.innerHTML += '<div class="item-card">Belum ada catatan</div>';
     d.notes.forEach(n => {
       const el = document.createElement('div'); el.className = 'item-card';
       el.textContent = '#' + n.id + ' ' + n.content;
       body.appendChild(el);
     });
     const h = document.createElement('strong'); h.textContent = 'Pengingat'; body.appendChild(h);
+    if (!d.reminders.length) body.innerHTML += '<div class="item-card">Belum ada pengingat</div>';
     d.reminders.forEach(rm => {
       const el = document.createElement('div'); el.className = 'item-card';
       el.textContent = '#' + rm.id + ' ' + rm.content + (rm.due_at ? ' [' + rm.due_at + ']' : '');
+      body.appendChild(el);
+    });
+  }
+  if (tab === 'memories') {
+    const r = await fetch('/api/memories');
+    const d = await r.json();
+    body.innerHTML = '<strong>Memori Pemilik</strong>';
+    if (!d.memories.length) body.innerHTML += '<div class="item-card">Belum ada memori tersimpan</div>';
+    d.memories.forEach(m => {
+      const el = document.createElement('div'); el.className = 'item-card';
+      el.textContent = '[' + m.category + '] ' + m.content;
       body.appendChild(el);
     });
   }
@@ -285,7 +403,7 @@ async function switchTab(tab, btn) {
     const d = await r.json();
     d.models.forEach(m => {
       const card = document.createElement('div'); card.className = 'item-card';
-      card.innerHTML = `<span>${m.name} (${m.size_gb} GB)</span>`;
+      card.innerHTML = `<span class="item-title">${m.name} (${m.size_gb} GB)</span>`;
       const btnUse = document.createElement('button'); btnUse.textContent = 'Pakai';
       btnUse.onclick = async () => {
         await fetch('/api/models/use', {
@@ -293,6 +411,7 @@ async function switchTab(tab, btn) {
           body: JSON.stringify({model: m.name})
         });
         refreshStatus();
+        toggleSidebar(false);
       };
       card.appendChild(btnUse);
       body.appendChild(card);
@@ -352,6 +471,40 @@ loadSessions();
 """
 
 
+def open_browser(url: str) -> None:
+    """Open URL in Android browser (Termux) or desktop default browser."""
+    import os
+
+    termux_open = shutil.which("termux-open-url")
+    if termux_open:
+        res = subprocess.run(
+            [termux_open, url],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        if res.returncode == 0:
+            return
+
+    am_bin = shutil.which("am") or "/system/bin/am"
+    if os.path.exists(am_bin):
+        clean_env = {k: v for k, v in os.environ.items() if k != "LD_PRELOAD"}
+        res = subprocess.run(
+            [am_bin, "start", "-a", "android.intent.action.VIEW", "-d", url],
+            env=clean_env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        if res.returncode == 0:
+            return
+
+    try:
+        webbrowser.open(url)
+    except Exception:
+        pass
+
+
 class SolusWebApp:
     """Controller backing the offline HTTP/SSE Web UI."""
 
@@ -366,8 +519,15 @@ class SolusWebApp:
         self.store = store
         self.manager = manager
         self.client = client
-        self.context_builder = ContextBuilder(store=store, window_turns=6)
+        active_name = manager.active_model.name if manager.active_model else config.default_model
+        self.context_builder = ContextBuilder(
+            store=store,
+            window_turns=6,
+            active_model_name=active_name,
+        )
         self.toolset = DailyToolset(store=store)
+        self.shutdown_event = threading.Event()
+        self.server_ref: ThreadingHTTPServer | None = None
 
     def get_status(self) -> dict[str, Any]:
         return {
@@ -377,6 +537,11 @@ class SolusWebApp:
             "default_model": self.config.default_model,
             "ctx_size": self.config.ctx_size,
         }
+
+    def request_shutdown(self) -> None:
+        self.shutdown_event.set()
+        if self.server_ref is not None:
+            threading.Thread(target=self.server_ref.shutdown, daemon=True).start()
 
 
 def _make_handler(app: SolusWebApp) -> type[BaseHTTPRequestHandler]:
@@ -460,6 +625,11 @@ def _make_handler(app: SolusWebApp) -> type[BaseHTTPRequestHandler]:
         def do_POST(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
 
+            if path == "/api/shutdown":
+                self._send_json({"ok": True, "message": "SOLUS shutting down"})
+                app.request_shutdown()
+                return
+
             if path == "/api/sessions":
                 sid = uuid.uuid4().hex[:12]
                 rec = app.store.ensure_session(sid)
@@ -476,6 +646,7 @@ def _make_handler(app: SolusWebApp) -> type[BaseHTTPRequestHandler]:
                 body = self._read_json()
                 try:
                     active = app.manager.restart(body.get("model", ""))
+                    app.context_builder.active_model_name = active.name
                     self._send_json({"ok": True, "active_model": active.name})
                 except LlamaServerError as exc:
                     self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
@@ -546,15 +717,20 @@ def _make_handler(app: SolusWebApp) -> type[BaseHTTPRequestHandler]:
                     assistant_text = "".join(reply_parts)
                     app.store.append_message(sid, "user", user_text)
                     app.store.append_message(sid, "assistant", assistant_text)
-                    update_compass_and_memories(
-                        client=app.client,
-                        store=app.store,
-                        session_id=sid,
-                        compass=compass,
-                        user_text=user_text,
-                        assistant_text=assistant_text,
-                    )
                     emit({"done": True, "tps": last_tps})
+
+                    threading.Thread(
+                        target=update_compass_and_memories,
+                        kwargs={
+                            "client": app.client,
+                            "store": app.store,
+                            "session_id": sid,
+                            "compass": compass,
+                            "user_text": user_text,
+                            "assistant_text": assistant_text,
+                        },
+                        daemon=True,
+                    ).start()
                 except Exception as exc:
                     emit({"delta": f"\n[Error]: {exc}", "done": True})
                 return
@@ -569,19 +745,25 @@ def create_web_server(
     host: str = "127.0.0.1",
     port: int = 8765,
 ) -> ThreadingHTTPServer:
-    return ThreadingHTTPServer((host, port), _make_handler(app))
+    server = ThreadingHTTPServer((host, port), _make_handler(app))
+    app.server_ref = server
+    return server
 
 
 def run_web_server(
     app: SolusWebApp,
     host: str = "127.0.0.1",
     port: int = 8765,
+    auto_open: bool = True,
 ) -> None:
     server = create_web_server(app, host=host, port=port)
-    print(f"[SOLUS Web UI] Aktif di http://{host}:{port}")
+    url = f"http://{host}:{port}"
+    print(f"[SOLUS Web UI] Aktif di {url} (tekan Ctrl+C atau tombol Keluar di UI untuk mematikan)")
+    if auto_open:
+        threading.Timer(0.3, open_browser, args=(url,)).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\n[SOLUS Web UI] Dihentikan.")
+        print("\n[SOLUS Web UI] Mematikan server...")
     finally:
         server.server_close()

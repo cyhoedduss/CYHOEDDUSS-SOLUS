@@ -14,7 +14,7 @@ from solus.runtime.client import LocalLLMClient
 BASE_PERSONA_PROMPT = (
     "Kamu adalah SOLUS, asisten AI pribadi yang berjalan 100% offline dan lokal di perangkat pemilikmu. "
     "Jawablah dalam bahasa Indonesia yang hangat, natural, ringkas, dan langsung ke inti. "
-    "Pahami kelanjutan topik dari Kompas Sesi dan gunakan Catatan Memori jika relevan."
+    "Ikuti konteks obrolan yang sedang berjalan dan sesuaikan jawaban dengan info pemilik jika ada."
 )
 
 _JSON_OBJ_RE = re.compile(r"\{.*\}", re.DOTALL)
@@ -52,33 +52,41 @@ class SessionCompass:
     def to_prompt_block(self) -> str:
         if self.is_empty():
             return ""
-        lines = ["[Kompas Sesi]"]
+        lines = ["[Ringkasan arah obrolan saat ini]"]
         if self.topic:
-            lines.append(f"- Topik aktif: {self.topic}")
+            lines.append(f"- Topik: {self.topic}")
         if self.agreed_points:
-            lines.append("- Poin/kesepakatan: " + "; ".join(self.agreed_points[:4]))
+            lines.append("- Poin disepakati: " + "; ".join(self.agreed_points[:4]))
         if self.open_thread:
-            lines.append(f"- Kelanjutan/fokus: {self.open_thread}")
+            lines.append(f"- Fokus lanjutan: {self.open_thread}")
         return "\n".join(lines)
 
 
 class ContextBuilder:
     """Builds the 3-layer prompt optimized for llama-server prefix caching."""
 
-    def __init__(self, store: MemoryStore, window_turns: int = 6) -> None:
+    def __init__(
+        self,
+        store: MemoryStore,
+        window_turns: int = 6,
+        active_model_name: str | None = None,
+    ) -> None:
         self.store = store
         self.window_turns = window_turns
+        self.active_model_name = active_model_name
 
     def build_static_prefix(self) -> str:
         """Layer 1: Stable personality + core owner profile (cached across turns)."""
+        parts = [BASE_PERSONA_PROMPT]
+        if self.active_model_name:
+            parts.append(f"Model lokal yang sedang kamu gunakan: {self.active_model_name}.")
+
         core_items = self.store.list_memories(category="profile", limit=6)
-        if not core_items:
-            return BASE_PERSONA_PROMPT
-        profile_lines = [f"- {item.content}" for item in core_items]
-        return (
-            f"{BASE_PERSONA_PROMPT}\n\n"
-            "[Profil Inti Pemilik]\n" + "\n".join(profile_lines)
-        )
+        if core_items:
+            profile_lines = [f"- {item.content}" for item in core_items]
+            parts.append("[Profil Pemilik]\n" + "\n".join(profile_lines))
+
+        return "\n\n".join(parts)
 
     def build_dynamic_context(
         self,
@@ -99,7 +107,7 @@ class ContextBuilder:
         non_profile = [m for m in recalled if m.category != "profile"]
         if non_profile:
             mem_lines = [f"- ({m.category}) {m.content}" for m in non_profile]
-            blocks.append("[Catatan Memori Terkait]\n" + "\n".join(mem_lines))
+            blocks.append("[Info tentang pemilik]\n" + "\n".join(mem_lines))
 
         return "\n\n".join(blocks)
 
@@ -133,13 +141,18 @@ def update_compass_and_memories(
     assistant_text: str,
 ) -> SessionCompass:
     """Use precise local inference to update Session Compass and extract new personal facts."""
+    if len(user_text.split()) < 3 and compass.is_empty():
+        compass.topic = user_text[:60].strip()
+        store.update_compass(session_id, compass.to_dict())
+        return compass
+
     prompt = (
-        "Perbarui Kompas Sesi dan ekstrak fakta pribadi baru tentang pemilik (jika ada) "
+        "Perbarui ringkasan arah obrolan dan ekstrak fakta pribadi baru tentang pemilik (jika ada) "
         "dari giliran obrolan terakhir. Balas HANYA JSON valid dengan format:\n"
         '{"topic":"...","agreed_points":["..."],"open_thread":"...",'
         '"new_memory":{"key":"...","category":"personal|work|preference","content":"..."}}\n'
         "Isi new_memory dengan null jika tidak ada fakta baru yang penting.\n\n"
-        f"Kompas sebelumnya: {json.dumps(compass.to_dict(), ensure_ascii=False)}\n"
+        f"Ringkasan sebelumnya: {json.dumps(compass.to_dict(), ensure_ascii=False)}\n"
         f"User: {user_text}\n"
         f"SOLUS: {assistant_text}"
     )
