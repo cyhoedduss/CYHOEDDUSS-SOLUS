@@ -32,8 +32,8 @@ _TOOL_CALL_RE = re.compile(r"\[TOOL_CALL:\s*([a-z_]+)\s*\|\s*([^\]]+)\]", re.IGN
 _MATH_HINT_RE = re.compile(r"\d+\s*[\+\-\*\/\%\^]\s*\d+")
 
 TOOL_DESCRIPTIONS: dict[str, str] = {
-    "note_list": "note_list | add:<teks> ATAU list ATAU done:<id>  (kelola catatan/to-do harian)",
-    "reminder": "reminder | add:<teks>|<waktu> ATAU list  (kelola pengingat/agenda)",
+    "note_list": "note_list | add:<teks> ATAU list ATAU done:<id> ATAU del:<id>  (kelola catatan/to-do harian)",
+    "reminder": "reminder | add:<teks>|<waktu> ATAU list ATAU done:<id> ATAU del:<id>  (kelola pengingat/agenda)",
     "quick_calc": "quick_calc | <ekspresi matematika>  (hitung angka eksak)",
     "memory_recall": "memory_recall | <kata kunci>  (cari ingatan lama pemilik)",
 }
@@ -181,6 +181,16 @@ class DailyToolset:
                     )
                 except ValueError:
                     return ToolExecution(name, arg, "ID catatan harus berupa angka.")
+            if low.startswith(("del:", "delete:")):
+                raw_id = arg.split(":", 1)[1].strip()
+                try:
+                    nid = int(raw_id)
+                    ok = self.store.delete_note(nid)
+                    return ToolExecution(
+                        name, arg, f"Catatan #{nid} dihapus." if ok else f"Catatan #{nid} tidak ditemukan."
+                    )
+                except ValueError:
+                    return ToolExecution(name, arg, "ID catatan harus berupa angka.")
             notes = self.store.list_notes()
             if not notes:
                 return ToolExecution(name, arg, "Belum ada catatan aktif.")
@@ -198,6 +208,25 @@ class DailyToolset:
                 rid = self.store.add_reminder(text, due)
                 due_info = f" ({due})" if due else ""
                 return ToolExecution(name, arg, f"Pengingat #{rid} disimpan: {text}{due_info}")
+            if low.startswith("done:"):
+                try:
+                    rid = int(arg[5:].strip())
+                    ok = self.store.mark_reminder_done(rid)
+                    return ToolExecution(
+                        name, arg, f"Pengingat #{rid} ditandai selesai." if ok else f"Pengingat #{rid} tidak ditemukan."
+                    )
+                except ValueError:
+                    return ToolExecution(name, arg, "ID pengingat harus berupa angka.")
+            if low.startswith(("del:", "delete:")):
+                raw_id = arg.split(":", 1)[1].strip()
+                try:
+                    rid = int(raw_id)
+                    ok = self.store.delete_reminder(rid)
+                    return ToolExecution(
+                        name, arg, f"Pengingat #{rid} dihapus." if ok else f"Pengingat #{rid} tidak ditemukan."
+                    )
+                except ValueError:
+                    return ToolExecution(name, arg, "ID pengingat harus berupa angka.")
             items = self.store.list_reminders()
             if not items:
                 return ToolExecution(name, arg, "Belum ada pengingat aktif.")

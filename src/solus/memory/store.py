@@ -21,6 +21,10 @@ def _utc_now_iso() -> str:
 
 _NEGATION_WORDS = frozenset({"tidak", "tak", "nggak", "ngga", "gak", "bukan", "jangan", "anti"})
 _PRONOUN_MAP = {"aku": "saya", "gue": "saya", "gw": "saya"}
+_STOPWORDS = frozenset({
+    "saya", "kamu", "dia", "kami", "kita", "dan", "atau", "yang",
+    "di", "ke", "dari", "adalah", "itu", "ini", "untuk", "dengan", "pada",
+})
 
 
 def _normalize_memory_text(text: str) -> str:
@@ -46,16 +50,41 @@ def _are_memories_similar(a: str, b: str) -> bool:
     if len(sa) >= 3 and len(sb) >= 3:
         if (len(sa & sb) / len(sa | sb)) >= 0.82:
             return True
+    ca = sa - _STOPWORDS
+    cb = sb - _STOPWORDS
+    if len(ca) >= 2 and len(cb) >= 2:
+        shorter, longer = (ca, cb) if len(ca) <= len(cb) else (cb, ca)
+        if shorter <= longer:
+            return True
     return False
 
 
+_QUERY_STOPWORDS = _STOPWORDS | frozenset({
+    "apa", "siapa", "kapan", "mana", "berapa", "kenapa", "mengapa",
+    "bagaimana", "gimana", "sebutkan", "tolong", "saja", "aja",
+    "gak", "nggak", "ngga", "tidak", "bukan", "aku", "gue", "gw",
+})
+
+
 def _sanitize_fts_query(text: str) -> str:
-    """Turn arbitrary user text into a safe OR-joined FTS5 query."""
+    """Turn arbitrary user text into a safe OR-joined FTS5 query (filtering stopwords + stemming)."""
     tokens = re.findall(r"[0-9A-Za-z_]{2,}", text.lower())
     seen: list[str] = []
     for tok in tokens:
-        if tok not in seen:
-            seen.append(tok)
+        if tok in _QUERY_STOPWORDS:
+            continue
+        candidates = [tok]
+        if len(tok) >= 5 and tok.endswith("kan"):
+            candidates.append(tok[:-3])
+        elif len(tok) >= 5 and tok.endswith("nya"):
+            candidates.append(tok[:-3])
+        elif len(tok) >= 4 and tok.endswith("i"):
+            candidates.append(tok[:-1])
+        for cand in candidates:
+            if len(cand) >= 2 and cand not in seen:
+                seen.append(cand)
+            if len(seen) >= 8:
+                break
         if len(seen) >= 8:
             break
     if not seen:
@@ -251,6 +280,8 @@ class MemoryStore:
                         """,
                         (merged_cat, merged_content, merged_imp, now, row["id"]),
                     )
+                    if len(merged_content) > len(row["content"]):
+                        self.deduplicate_memories()
                     return
 
             self._conn.execute(
@@ -264,7 +295,7 @@ class MemoryStore:
     def deduplicate_memories(self) -> int:
         """Remove exact and near-duplicate owner memories, keeping the highest-priority entry."""
         rows = self._conn.execute(
-            "SELECT id, content FROM owner_memories ORDER BY importance DESC, updated_at DESC, id ASC"
+            "SELECT id, content FROM owner_memories ORDER BY importance DESC, LENGTH(content) DESC, updated_at DESC, id ASC"
         ).fetchall()
         kept_contents: list[str] = []
         to_delete: list[int] = []
@@ -429,6 +460,10 @@ class MemoryStore:
     def add_note(self, content: str) -> int:
         now = _utc_now_iso()
         with self._conn:
+            active = self._conn.execute("SELECT COUNT(*) FROM daily_notes WHERE done = 0").fetchone()[0]
+            if active == 0:
+                self._conn.execute("DELETE FROM daily_notes WHERE done = 1")
+                self._conn.execute("DELETE FROM sqlite_sequence WHERE name = 'daily_notes'")
             cur = self._conn.execute(
                 "INSERT INTO daily_notes (content, done, created_at) VALUES (?, 0, ?)",
                 (content.strip(), now),
@@ -461,9 +496,18 @@ class MemoryStore:
             cur = self._conn.execute("UPDATE daily_notes SET done = 1 WHERE id = ?", (note_id,))
             return cur.rowcount > 0
 
+    def delete_note(self, note_id: int) -> bool:
+        with self._conn:
+            cur = self._conn.execute("DELETE FROM daily_notes WHERE id = ?", (note_id,))
+            return cur.rowcount > 0
+
     def add_reminder(self, content: str, due_at: str = "") -> int:
         now = _utc_now_iso()
         with self._conn:
+            active = self._conn.execute("SELECT COUNT(*) FROM reminders WHERE done = 0").fetchone()[0]
+            if active == 0:
+                self._conn.execute("DELETE FROM reminders WHERE done = 1")
+                self._conn.execute("DELETE FROM sqlite_sequence WHERE name = 'reminders'")
             cur = self._conn.execute(
                 "INSERT INTO reminders (content, due_at, done, created_at) VALUES (?, ?, 0, ?)",
                 (content.strip(), due_at.strip(), now),
@@ -495,6 +539,11 @@ class MemoryStore:
     def mark_reminder_done(self, reminder_id: int) -> bool:
         with self._conn:
             cur = self._conn.execute("UPDATE reminders SET done = 1 WHERE id = ?", (reminder_id,))
+            return cur.rowcount > 0
+
+    def delete_reminder(self, reminder_id: int) -> bool:
+        with self._conn:
+            cur = self._conn.execute("DELETE FROM reminders WHERE id = ?", (reminder_id,))
             return cur.rowcount > 0
 
     def close(self) -> None:

@@ -45,6 +45,8 @@ class TestDailyTools(unittest.TestCase):
             self.assertIn("Beli kopi", r2.result)
             r3 = toolset.execute("reminder", "add:Minum vitamin|08:00")
             self.assertIn("Minum vitamin", r3.result)
+            self.assertIn("dihapus", toolset.execute("note_list", "del:1").result)
+            self.assertIn("dihapus", toolset.execute("reminder", "del:1").result)
             store.close()
 
 

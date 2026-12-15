@@ -103,11 +103,23 @@ class ContextBuilder:
         if compass_block:
             blocks.append(compass_block)
 
-        recalled: list[MemoryItem] = self.store.search_memories(user_text, limit=3)
+        recalled: list[MemoryItem] = self.store.search_memories(user_text, limit=5)
+        low_q = user_text.lower()
+        if len(recalled) < 3 and any(w in low_q for w in ("saya", "aku", "gue", "gw", "favorit", "suka", "hobi")):
+            seen_ids = {m.id for m in recalled}
+            for extra in self.store.list_memories(limit=8):
+                if extra.id not in seen_ids and extra.category != "profile":
+                    recalled.append(extra)
+                    seen_ids.add(extra.id)
         non_profile = [m for m in recalled if m.category != "profile"]
         if non_profile:
             mem_lines = [f"- ({m.category}) {m.content}" for m in non_profile]
-            blocks.append("[Fakta Pemilik — kutip langsung, dilarang menambah sifat/detail lain]\n" + "\n".join(mem_lines))
+            blocks.append(
+                "[Fakta Pemilik — HANYA sebutkan fakta yang tertulis persis di daftar ini; "
+                "dilarang menambah, menebak, atau mengarang hal lain:]\n" + "\n".join(mem_lines)
+            )
+        elif any(w in low_q for w in ("saya", "aku", "gue", "gw")) and low_q.strip().endswith("?"):
+            blocks.append("[Fakta Pemilik: belum ada data tersimpan. Katakan belum tahu, dilarang mengarang.]")
 
         return "\n\n".join(blocks)
 
@@ -139,6 +151,7 @@ def update_compass_and_memories(
     compass: SessionCompass,
     user_text: str,
     assistant_text: str,
+    allow_memory_extract: bool = True,
 ) -> SessionCompass:
     """Use precise local inference to update Session Compass and extract new personal facts."""
     if len(user_text.split()) < 3 and compass.is_empty():
@@ -146,16 +159,27 @@ def update_compass_and_memories(
         store.update_compass(session_id, compass.to_dict())
         return compass
 
-    prompt = (
-        "Perbarui ringkasan arah obrolan dan ekstrak fakta pribadi baru tentang pemilik (jika ada) "
-        "dari giliran obrolan terakhir. Balas HANYA JSON valid dengan format:\n"
-        '{"topic":"...","agreed_points":["..."],"open_thread":"...",'
-        '"new_memory":{"key":"...","category":"personal|work|preference","content":"..."}}\n'
-        "Isi new_memory dengan null jika tidak ada fakta jangka panjang baru tentang pemilik (jangan simpan jadwal/pengingat sementara atau fakta yang sudah diketahui).\n\n"
-        f"Ringkasan sebelumnya: {json.dumps(compass.to_dict(), ensure_ascii=False)}\n"
-        f"User: {user_text}\n"
-        f"SOLUS: {assistant_text}"
-    )
+    should_extract = allow_memory_extract and not user_text.strip().endswith("?")
+    if should_extract:
+        prompt = (
+            "Perbarui ringkasan arah obrolan dan ekstrak fakta pribadi baru tentang pemilik (jika ada). "
+            "Balas HANYA JSON valid dengan format:\n"
+            '{"topic":"...","agreed_points":["..."],"open_thread":"...",'
+            '"new_memory":{"key":"...","category":"personal|work|preference","content":"..."}}\n'
+            "ATURAN: Ekstrak new_memory HANYA dari pernyataan fakta baru di pesan User. "
+            "Isi new_memory dengan null jika pesan User berupa pertanyaan, catatan/pengingat sementara, atau fakta yang sudah ada/berasal dari jawaban SOLUS.\n\n"
+            f"Ringkasan sebelumnya: {json.dumps(compass.to_dict(), ensure_ascii=False)}\n"
+            f"User: {user_text}\n"
+            f"SOLUS: {assistant_text}"
+        )
+    else:
+        prompt = (
+            "Perbarui ringkasan arah obrolan. Balas HANYA JSON valid dengan format:\n"
+            '{"topic":"...","agreed_points":["..."],"open_thread":"..."}\n\n'
+            f"Ringkasan sebelumnya: {json.dumps(compass.to_dict(), ensure_ascii=False)}\n"
+            f"User: {user_text}\n"
+            f"SOLUS: {assistant_text}"
+        )
     try:
         res = client.chat(
             [{"role": "user", "content": prompt}],
@@ -172,7 +196,7 @@ def update_compass_and_memories(
             store.update_compass(session_id, updated.to_dict())
             compass = updated
 
-        new_mem = data.get("new_memory")
+        new_mem = data.get("new_memory") if should_extract else None
         if isinstance(new_mem, dict) and new_mem.get("content"):
             key = str(new_mem.get("key") or f"fact_{len(user_text)}")
             category = str(new_mem.get("category") or "personal")

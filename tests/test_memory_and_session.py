@@ -33,6 +33,10 @@ class TestMemoryStore(unittest.TestCase):
             self.assertEqual(len(hits), 1)
             self.assertEqual(hits[0].key, "coffee_pref")
 
+            store.upsert_memory("pets", "saya suka kucing dan anjing", category="personal", importance=2)
+            pet_hits = store.search_memories("sebutkan hewan apa saja yang saya sukai", limit=3)
+            self.assertTrue(any("kucing" in h.content for h in pet_hits))
+
             store.append_message("s1", "user", "Rahasia jadwal besok jam 8")
             store.append_message("s1", "assistant", "Baik, dicatat.")
 
@@ -59,6 +63,9 @@ class TestMemoryStore(unittest.TestCase):
             store.upsert_memory("k4", "saya suka hewan kucing", category="preference", importance=2)
             store.upsert_memory("k5", "saya tidak suka anjing", category="personal", importance=2)
             store.upsert_memory("k6", "saya suka anjing", category="personal", importance=2)
+            store.upsert_memory("k7", "Kucing dan anjing", category="personal", importance=2)
+            store.upsert_memory("k8", "Saya suka kucing.", category="personal", importance=2)
+            store.upsert_memory("k9", "saya suka kucing dan anjing", category="personal", importance=2)
 
             mems = store.list_memories(limit=50)
             self.assertEqual(len(mems), 4)
@@ -79,6 +86,16 @@ class TestMemoryStore(unittest.TestCase):
 
             reopened = MemoryStore(db_path)
             self.assertEqual(len(reopened.list_memories(limit=50)), 4)
+            n1 = reopened.add_note("Catatan satu")
+            self.assertEqual(n1, 1)
+            reopened.mark_note_done(n1)
+            n2 = reopened.add_note("Catatan baru setelah selesai")
+            self.assertEqual(n2, 1)
+            r1 = reopened.add_reminder("Rapat 1")
+            self.assertEqual(r1, 1)
+            reopened.delete_reminder(r1)
+            r2 = reopened.add_reminder("Rapat baru")
+            self.assertEqual(r2, 1)
             reopened.close()
 
 

@@ -415,11 +415,11 @@ async function switchTab(tab, btn) {
     rr.appendChild(di); rr.appendChild(rbt); rb.appendChild(ri); rb.appendChild(rr); body.appendChild(rb);
     const r=await fetch('/api/daily'); const d=await r.json();
     const h1=document.createElement('strong'); h1.textContent='Catatan Harian'; body.appendChild(h1);
-    if(!d.notes.length) body.innerHTML+='<div class="item-card">Belum ada catatan</div>';
-    d.notes.forEach(n=>{const el=document.createElement('div');el.className='item-card';const t=document.createElement('span');t.style.flex='1';t.textContent='#'+n.id+' '+n.content;const dn=document.createElement('button');dn.textContent='✓';dn.onclick=async()=>{await fetch('/api/daily/notes/done',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:n.id})});switchTab('daily',btn);};el.appendChild(t);el.appendChild(dn);body.appendChild(el);});
+    if(!d.notes.length){const emp=document.createElement('div');emp.className='item-card';emp.textContent='Belum ada catatan';body.appendChild(emp);}
+    d.notes.forEach(n=>{const el=document.createElement('div');el.className='item-card';const t=document.createElement('span');t.style.flex='1';t.textContent='#'+n.id+' '+n.content;const dn=document.createElement('button');dn.textContent='✓';dn.title='Tandai selesai';dn.onclick=async()=>{await fetch('/api/daily/notes/done',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:n.id})});switchTab('daily',btn);};const dl=document.createElement('button');dl.textContent='🗑';dl.title='Hapus catatan';dl.onclick=async()=>{if(!confirm('Hapus catatan ini?'))return;await fetch('/api/daily/notes/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:n.id})});switchTab('daily',btn);};el.appendChild(t);el.appendChild(dn);el.appendChild(dl);body.appendChild(el);});
     const h2=document.createElement('strong'); h2.textContent='Pengingat'; body.appendChild(h2);
-    if(!d.reminders.length) body.innerHTML+='<div class="item-card">Belum ada pengingat</div>';
-    d.reminders.forEach(rm=>{const el=document.createElement('div');el.className='item-card';const t=document.createElement('span');t.style.flex='1';t.textContent='#'+rm.id+' '+rm.content+(rm.due_at?' ['+rm.due_at+']':'');const dn=document.createElement('button');dn.textContent='✓';dn.onclick=async()=>{await fetch('/api/daily/reminders/done',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:rm.id})});switchTab('daily',btn);};el.appendChild(t);el.appendChild(dn);body.appendChild(el);});
+    if(!d.reminders.length){const emp=document.createElement('div');emp.className='item-card';emp.textContent='Belum ada pengingat';body.appendChild(emp);}
+    d.reminders.forEach(rm=>{const el=document.createElement('div');el.className='item-card';const t=document.createElement('span');t.style.flex='1';t.textContent='#'+rm.id+' '+rm.content+(rm.due_at?' ['+rm.due_at+']':'');const dn=document.createElement('button');dn.textContent='✓';dn.title='Tandai selesai';dn.onclick=async()=>{await fetch('/api/daily/reminders/done',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:rm.id})});switchTab('daily',btn);};const dl=document.createElement('button');dl.textContent='🗑';dl.title='Hapus pengingat';dl.onclick=async()=>{if(!confirm('Hapus pengingat ini?'))return;await fetch('/api/daily/reminders/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:rm.id})});switchTab('daily',btn);};el.appendChild(t);el.appendChild(dn);el.appendChild(dl);body.appendChild(el);});
   }
   if (tab === 'memories') {
     const ab = document.createElement('div'); ab.style.cssText = 'display:flex;flex-direction:column;gap:6px;margin-bottom:4px;';
@@ -440,7 +440,7 @@ async function switchTab(tab, btn) {
       switchTab('memories', btn);
     };
     hdr.appendChild(dedupBtn); body.appendChild(hdr);
-    if (!d.memories.length) body.innerHTML += '<div class="item-card">Belum ada memori tersimpan</div>';
+    if (!d.memories.length) { const emp = document.createElement('div'); emp.className = 'item-card'; emp.textContent = 'Belum ada memori tersimpan'; body.appendChild(emp); }
     d.memories.forEach(m => {
       const el = document.createElement('div'); el.className = 'item-card';
       const t = document.createElement('span'); t.style.flex = '1';
@@ -734,6 +734,11 @@ def _make_handler(app: SolusWebApp) -> type[BaseHTTPRequestHandler]:
                 try: nid = int(body.get("id"))
                 except (TypeError, ValueError): self._send_json({"error": "ID tidak valid"}, status=HTTPStatus.BAD_REQUEST); return
                 self._send_json({"ok": app.store.mark_note_done(nid)}); return
+            if path == "/api/daily/notes/delete":
+                body = self._read_json()
+                try: nid = int(body.get("id"))
+                except (TypeError, ValueError): self._send_json({"error": "ID tidak valid"}, status=HTTPStatus.BAD_REQUEST); return
+                self._send_json({"ok": app.store.delete_note(nid)}); return
             if path == "/api/daily/reminders":
                 body = self._read_json(); c = str(body.get("content") or "").strip()
                 if not c: self._send_json({"error": "Pengingat kosong"}, status=HTTPStatus.BAD_REQUEST); return
@@ -743,6 +748,11 @@ def _make_handler(app: SolusWebApp) -> type[BaseHTTPRequestHandler]:
                 try: rid = int(body.get("id"))
                 except (TypeError, ValueError): self._send_json({"error": "ID tidak valid"}, status=HTTPStatus.BAD_REQUEST); return
                 self._send_json({"ok": app.store.mark_reminder_done(rid)}); return
+            if path == "/api/daily/reminders/delete":
+                body = self._read_json()
+                try: rid = int(body.get("id"))
+                except (TypeError, ValueError): self._send_json({"error": "ID tidak valid"}, status=HTTPStatus.BAD_REQUEST); return
+                self._send_json({"ok": app.store.delete_reminder(rid)}); return
             if path == "/api/models/use":
                 body = self._read_json()
                 try:
@@ -845,6 +855,7 @@ def _make_handler(app: SolusWebApp) -> type[BaseHTTPRequestHandler]:
                             "compass": compass,
                             "user_text": user_text,
                             "assistant_text": assistant_text,
+                            "allow_memory_extract": not bool(pre_execs),
                         },
                         daemon=True,
                     ).start()
