@@ -677,6 +677,10 @@ async function send() {
           full += payload.delta;
           bodyEl.innerHTML = renderMarkdown(full);
         }
+        if (payload.error) {
+          full += (full ? '\n\n' : '') + '**[Error]:** ' + payload.error;
+          bodyEl.innerHTML = renderMarkdown(full);
+        }
         if (payload.tps) {
           document.getElementById('tpsPill').textContent = payload.tps + ' tok/s';
         }
@@ -1386,7 +1390,7 @@ def _make_handler(app: SolusWebApp) -> type[BaseHTTPRequestHandler]:
                     return
                 except Exception as exc:
                     try:
-                        emit({"delta": f"\n[Error]: {exc}", "done": True})
+                        emit({"error": str(exc)})
                     except (BrokenPipeError, ConnectionResetError, OSError):
                         pass
                 return

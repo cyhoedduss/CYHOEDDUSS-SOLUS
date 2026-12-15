@@ -48,6 +48,62 @@ class ChatResponse:
     completion_tokens: int | None = None
 
 
+def normalize_messages_for_chat_template(
+    messages: list[dict[str, str]],
+) -> list[dict[str, str]]:
+    """Ensure at most one leading system message and strictly alternating user/assistant roles."""
+    leading_system: list[str] = []
+    rest_start = 0
+    for idx, msg in enumerate(messages):
+        if msg.get("role") == "system":
+            content = str(msg.get("content") or "").strip()
+            if content:
+                leading_system.append(content)
+            rest_start = idx + 1
+        else:
+            break
+
+    normalized: list[dict[str, str]] = []
+    if leading_system:
+        normalized.append({"role": "system", "content": "\n\n".join(leading_system)})
+
+    pending_system: list[str] = []
+    for msg in messages[rest_start:]:
+        role = str(msg.get("role") or "user")
+        content = str(msg.get("content") or "")
+        if role == "system":
+            if content.strip():
+                pending_system.append(content.strip())
+            continue
+
+        if role == "user" and pending_system:
+            content = "\n\n".join(pending_system) + ("\n\n" + content if content else "")
+            pending_system.clear()
+
+        if normalized and normalized[-1]["role"] == role:
+            if content:
+                normalized[-1]["content"] = (
+                    normalized[-1]["content"] + "\n\n" + content
+                    if normalized[-1]["content"]
+                    else content
+                )
+        else:
+            normalized.append({"role": role, "content": content})
+
+    if pending_system:
+        sys_text = "\n\n".join(pending_system)
+        if normalized and normalized[-1]["role"] == "user":
+            normalized[-1]["content"] = (
+                normalized[-1]["content"] + "\n\n" + sys_text
+                if normalized[-1]["content"]
+                else sys_text
+            )
+        else:
+            normalized.append({"role": "user", "content": sys_text})
+
+    return normalized
+
+
 class LocalLLMClient:
     """Streaming and non-streaming httpx client targeting local llama-server."""
 
@@ -73,7 +129,7 @@ class LocalLLMClient:
 
         payload: dict[str, Any] = {
             "model": self.config.default_model,
-            "messages": messages,
+            "messages": normalize_messages_for_chat_template(messages),
             "stream": stream,
             "max_tokens": max_tokens or self.config.max_tokens,
             "temperature": preset.temperature,
