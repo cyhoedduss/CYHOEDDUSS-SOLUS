@@ -292,6 +292,12 @@ class MemoryStore:
                 (title.strip()[:80] or "Obrolan", now, session_id),
             )
 
+    def delete_session(self, session_id: str) -> bool:
+        with self._conn:
+            self._conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
+            cur = self._conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
+            return cur.rowcount > 0
+
     def update_compass(self, session_id: str, compass: dict[str, Any]) -> None:
         now = _utc_now_iso()
         with self._conn:

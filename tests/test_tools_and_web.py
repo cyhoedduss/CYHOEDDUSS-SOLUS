@@ -103,6 +103,7 @@ class TestWebServer(unittest.TestCase):
                     self.assertEqual(home.status_code, 200)
                     self.assertIn("CYHOEDDUSS-SOLUS", home.text)
                     self.assertIn("/api/shutdown", home.text)
+                    self.assertIn("toggleFullscreen", home.text)
 
                     st = web_http.get(f"{base}/api/status").json()
                     self.assertTrue(st["healthy"])
@@ -124,9 +125,13 @@ class TestWebServer(unittest.TestCase):
                     self.assertEqual(chat_res.status_code, 200)
                     self.assertIn("Halo Partner!", chat_res.text)
 
+                    del_res = web_http.post(f"{base}/api/sessions/delete", json={"session_id": sid}).json()
+                    self.assertTrue(del_res["ok"])
+                    self.assertEqual(web_http.get(f"{base}/api/sessions").json()["sessions"], [])
+
                     shut = web_http.post(f"{base}/api/shutdown")
                     self.assertEqual(shut.status_code, 200)
-                    self.assertTrue(app.shutdown_event.is_set())
+                    self.assertTrue(app.shutdown_event.wait(timeout=1.0))
             finally:
                 server.shutdown()
                 server.server_close()

@@ -66,10 +66,10 @@ HTML_PAGE = r"""<!doctype html>
       font-weight: 700; font-size: 15px; letter-spacing: 0.5px;
       color: var(--gold-bright); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
-    .badge-offline {
-      font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px;
-      background: var(--gold-soft); color: var(--gold-bright);
-      border: 1px solid rgba(245, 158, 11, 0.4); flex-shrink: 0;
+    .brand-mark {
+      display: grid; place-items: center; width: 30px; height: 30px;
+      border-radius: 9px; background: var(--gold); color: #0B0905;
+      font-weight: 800; font-size: 17px; flex-shrink: 0;
     }
     .header-sub {
       display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted);
@@ -97,6 +97,7 @@ HTML_PAGE = r"""<!doctype html>
       border-color: rgba(239, 68, 68, 0.45); color: #fca5a5;
       padding: 5px 10px; font-size: 12px; flex-shrink: 0;
     }
+    body.zen-fs .header-sub, body.zen-fs .compass-bar { display: none; }
     .icon-btn {
       padding: 5px 9px; font-size: 15px; line-height: 1; flex-shrink: 0;
     }
@@ -183,10 +184,10 @@ HTML_PAGE = r"""<!doctype html>
     <div class="header-top">
       <div class="brand">
         <button class="icon-btn" onclick="toggleSidebar()" aria-label="Menu">☰</button>
+        <div class="brand-mark">C</div>
         <span class="brand-title">CYHOEDDUSS-SOLUS</span>
-        <span class="badge-offline">OFFLINE</span>
       </div>
-      <button class="danger" onclick="shutdownServer()">Keluar</button>
+      <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;"><button id="fsBtn" class="icon-btn" onclick="toggleFullscreen()" title="Layar Penuh" aria-label="Fullscreen">⛶</button><button class="danger" onclick="shutdownServer()">Keluar</button></div>
     </div>
     <div class="header-sub">
       <span class="pill"><span id="srvDot" class="dot"></span><span id="srvText">...</span></span>
@@ -218,6 +219,26 @@ HTML_PAGE = r"""<!doctype html>
 let currentSession = null;
 let currentTab = 'sessions';
 
+function _fsEl(){return document.fullscreenElement||document.webkitFullscreenElement||null;}
+function _syncFsBtn(){const b=document.getElementById('fsBtn');if(b)b.textContent=(Boolean(_fsEl())||document.body.classList.contains('zen-fs'))?'🗗':'⛶';}
+async function toggleFullscreen(){
+  const el=document.documentElement;
+  try{
+    if(!_fsEl()){
+      const req=el.requestFullscreen||el.webkitRequestFullscreen||document.body.requestFullscreen||document.body.webkitRequestFullscreen;
+      const target=(el.requestFullscreen||el.webkitRequestFullscreen)?el:document.body;
+      if(req){try{const r=req.call(target,{navigationUI:'hide'});if(r&&r.then)await r;}catch(_){const r2=req.call(target);if(r2&&r2.then)await r2;}}
+      if(!_fsEl())document.body.classList.toggle('zen-fs');
+    }else{
+      const ex=document.exitFullscreen||document.webkitExitFullscreen;
+      if(ex){const r=ex.call(document);if(r&&r.then)await r;}
+      document.body.classList.remove('zen-fs');
+    }
+  }catch(_){document.body.classList.toggle('zen-fs');}
+  _syncFsBtn();
+}
+document.addEventListener('fullscreenchange',_syncFsBtn);
+document.addEventListener('webkitfullscreenchange',_syncFsBtn);
 function toggleSidebar(force) {
   const sb = document.getElementById('sidebar');
   const bd = document.getElementById('backdrop');
@@ -329,9 +350,15 @@ async function loadSessions() {
           loadSessions();
         }
       };
-      card.appendChild(title);
-      card.appendChild(ren);
-      body.appendChild(card);
+      const del = document.createElement('button');
+      del.textContent = '🗑'; del.title = 'Hapus sesi';
+      del.onclick = async () => {
+        if (!confirm('Hapus sesi "' + s.title + '"?')) return;
+        await fetch('/api/sessions/delete', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:s.session_id})});
+        if (currentSession === s.session_id) currentSession = null;
+        loadSessions();
+      };
+      card.appendChild(title); card.appendChild(ren); card.appendChild(del); body.appendChild(card);
     });
   }
   await loadMessages();
@@ -640,6 +667,11 @@ def _make_handler(app: SolusWebApp) -> type[BaseHTTPRequestHandler]:
                 body = self._read_json()
                 app.store.rename_session(body.get("session_id", ""), body.get("title", ""))
                 self._send_json({"ok": True})
+                return
+
+            if path == "/api/sessions/delete":
+                body = self._read_json()
+                self._send_json({"ok": app.store.delete_session(body.get("session_id", ""))})
                 return
 
             if path == "/api/models/use":
