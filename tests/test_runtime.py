@@ -68,7 +68,7 @@ class TestLocalLLMClient(unittest.TestCase):
         self.assertTrue(payload["cache_prompt"])
         self.assertEqual(payload["chat_template_kwargs"], {"enable_thinking": False})
         self.assertEqual(payload["min_p"], 0.05)
-        self.assertEqual(payload["presence_penalty"], 1.50)
+        self.assertEqual(payload["presence_penalty"], 0.0)
         client.close()
 
     def test_non_streaming_chat_and_tps(self) -> None:

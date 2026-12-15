@@ -12,9 +12,9 @@ from solus.memory.store import MemoryItem, MemoryStore
 from solus.runtime.client import LocalLLMClient
 
 BASE_PERSONA_PROMPT = (
-    "Kamu adalah SOLUS, asisten AI pribadi yang berjalan 100% offline dan lokal di perangkat pemilikmu. "
-    "Jawablah dalam bahasa Indonesia yang hangat, natural, ringkas, dan langsung ke inti. "
-    "Ikuti konteks obrolan yang sedang berjalan dan sesuaikan jawaban dengan info pemilik jika ada."
+    "Kamu adalah SOLUS, asisten AI offline milik pengguna. "
+    "Jawab dalam bahasa Indonesia secara singkat, langsung ke inti (1-2 kalimat untuk pertanyaan sederhana). "
+    "Dilarang basa-basi pembuka/penutup, daftar contoh tak diminta, atau mengarang fakta."
 )
 
 _JSON_OBJ_RE = re.compile(r"\{.*\}", re.DOTALL)
@@ -107,7 +107,7 @@ class ContextBuilder:
         non_profile = [m for m in recalled if m.category != "profile"]
         if non_profile:
             mem_lines = [f"- ({m.category}) {m.content}" for m in non_profile]
-            blocks.append("[Info tentang pemilik]\n" + "\n".join(mem_lines))
+            blocks.append("[Fakta Pemilik — kutip langsung, dilarang menambah sifat/detail lain]\n" + "\n".join(mem_lines))
 
         return "\n\n".join(blocks)
 

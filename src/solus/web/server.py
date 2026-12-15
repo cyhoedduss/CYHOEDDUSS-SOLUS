@@ -567,7 +567,7 @@ class SolusWebApp:
         active_name = manager.active_model.name if manager.active_model else config.default_model
         self.context_builder = ContextBuilder(
             store=store,
-            window_turns=6,
+            window_turns=4,
             active_model_name=active_name,
         )
         self.toolset = DailyToolset(store=store)

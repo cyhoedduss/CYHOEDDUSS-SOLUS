@@ -23,12 +23,12 @@ class SamplingPreset:
 SAMPLING_PRESETS: dict[str, SamplingPreset] = {
     "chat": SamplingPreset(
         name="chat",
-        temperature=0.70,
-        top_p=0.80,
+        temperature=0.25,
+        top_p=0.75,
         top_k=20,
         min_p=0.05,
-        presence_penalty=1.50,
-        repeat_penalty=1.08,
+        presence_penalty=0.0,
+        repeat_penalty=1.10,
     ),
     "precise": SamplingPreset(
         name="precise",
@@ -80,7 +80,7 @@ class SolusConfig:
     kv_cache_type: str = "q8_0"
     threads: int = field(default_factory=default_threads)
     enable_thinking: bool = False
-    max_tokens: int = 768
+    max_tokens: int = 384
     startup_timeout_s: float = 45.0
 
     def __post_init__(self) -> None:
