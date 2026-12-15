@@ -172,6 +172,17 @@ class TestContextBuilderAndCompass(unittest.TestCase):
             hits = store.search_memories("lari pagi")
             self.assertEqual(len(hits), 1)
             self.assertIn("20 menit", hits[0].content)
+
+            # Question without '?' (e.g. "jam berapa sekarang") must NEVER extract memory
+            update_compass_and_memories(
+                client=client,
+                store=store,
+                session_id="s3",
+                compass=updated,
+                user_text="jam berapa sekarang",
+                assistant_text="Saat ini pukul 18.23, 15 Desember 2026.",
+            )
+            self.assertEqual(store.search_memories("18.23"), [])
             http.close()
             store.close()
 

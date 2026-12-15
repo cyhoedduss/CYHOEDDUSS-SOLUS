@@ -336,6 +336,24 @@ class MemoryStore:
             for r in rows
         ]
 
+    def update_memory(self, memory_id: int, content: str, category: str | None = None) -> bool:
+        clean_content = content.strip()
+        if not clean_content:
+            return False
+        now = _utc_now_iso()
+        with self._conn:
+            if category is not None and category.strip():
+                cur = self._conn.execute(
+                    "UPDATE owner_memories SET content = ?, category = ?, updated_at = ? WHERE id = ?",
+                    (clean_content, category.strip().lower(), now, memory_id),
+                )
+            else:
+                cur = self._conn.execute(
+                    "UPDATE owner_memories SET content = ?, updated_at = ? WHERE id = ?",
+                    (clean_content, now, memory_id),
+                )
+            return cur.rowcount > 0
+
     def delete_memory(self, memory_id: int) -> bool:
         with self._conn:
             cur = self._conn.execute("DELETE FROM owner_memories WHERE id = ?", (memory_id,))

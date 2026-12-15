@@ -20,7 +20,13 @@ from solus.memory import MemoryStore
 from solus.runtime import LlamaServerError, LlamaServerManager, LocalLLMClient
 from solus.session import ContextBuilder, SessionCompass, update_compass_and_memories
 from solus.tools import DailyToolset, detect_needed_tools, parse_tool_call
-from solus.tools.daily import extract_explicit_memory_save, extract_explicit_note_add, extract_explicit_reminder_add
+from solus.tools.daily import (
+    extract_explicit_memory_save,
+    extract_explicit_note_add,
+    extract_explicit_reminder_add,
+    is_note_list_query,
+    is_reminder_list_query,
+)
 
 HTML_PAGE = r"""<!doctype html>
 <html lang="id">
@@ -446,9 +452,11 @@ async function switchTab(tab, btn) {
       const t = document.createElement('span'); t.style.flex = '1';
       const bg = document.createElement('span'); bg.className = 'mem-badge'; bg.textContent = m.category;
       t.appendChild(bg); t.appendChild(document.createTextNode(m.content));
+      const ed = document.createElement('button'); ed.textContent = '✎'; ed.title = 'Edit memori';
+      ed.onclick = async () => { const nc = prompt('Edit memori:', m.content); if (!nc || !nc.trim()) return; await fetch('/api/memories/update',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:m.id,content:nc.trim()})}); switchTab('memories',btn); };
       const dl = document.createElement('button'); dl.textContent = '🗑'; dl.title = 'Hapus memori';
       dl.onclick = async () => { if (!confirm('Hapus memori ini?')) return; await fetch('/api/memories/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:m.id})}); switchTab('memories',btn); };
-      el.appendChild(t); el.appendChild(dl); body.appendChild(el);
+      el.appendChild(t); el.appendChild(ed); el.appendChild(dl); body.appendChild(el);
     });
   }
   if (tab === 'models') {
@@ -717,6 +725,14 @@ def _make_handler(app: SolusWebApp) -> type[BaseHTTPRequestHandler]:
                 key = str(body.get("key") or "").strip() or "_".join(c.lower().split()[:6])[:40]
                 app.store.upsert_memory(key=key, content=c, category=cat, importance=2)
                 self._send_json({"ok": True}); return
+            if path == "/api/memories/update":
+                body = self._read_json()
+                try: mid = int(body.get("id"))
+                except (TypeError, ValueError): self._send_json({"error": "ID tidak valid"}, status=HTTPStatus.BAD_REQUEST); return
+                c = str(body.get("content") or "").strip()
+                if not c: self._send_json({"error": "Isi memori kosong"}, status=HTTPStatus.BAD_REQUEST); return
+                cat = str(body.get("category") or "").strip().lower() or None
+                self._send_json({"ok": app.store.update_memory(mid, c, cat)}); return
             if path == "/api/memories/delete":
                 body = self._read_json()
                 try: mid = int(body.get("id"))
@@ -789,6 +805,12 @@ def _make_handler(app: SolusWebApp) -> type[BaseHTTPRequestHandler]:
                 if explicit_rem := extract_explicit_reminder_add(user_text):
                     pre_execs.append(app.toolset.execute("reminder", f"add: {explicit_rem}"))
                     needed_tools = [t for t in needed_tools if t != "reminder"]
+                elif is_reminder_list_query(user_text):
+                    pre_execs.append(app.toolset.execute("reminder", "list"))
+                    needed_tools = [t for t in needed_tools if t != "reminder"]
+                if not explicit_note and is_note_list_query(user_text):
+                    pre_execs.append(app.toolset.execute("note_list", "list"))
+                    needed_tools = [t for t in needed_tools if t != "note_list"]
                 for ex in pre_execs:
                     messages.insert(-1, {"role": "system", "content": f"[Info sistem: {ex.result}. Konfirmasikan dengan singkat tanpa format TOOL_CALL.]"})
                 if needed_tools:

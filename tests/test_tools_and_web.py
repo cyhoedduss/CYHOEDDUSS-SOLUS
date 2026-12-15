@@ -16,7 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from solus.config import SolusConfig
 from solus.memory import MemoryStore
 from solus.runtime import LlamaServerManager, LocalLLMClient
-from solus.tools import DailyToolset, detect_needed_tools, parse_tool_call, safe_calc
+from solus.tools import DailyToolset, detect_needed_tools, parse_tool_call
+from solus.tools.daily import is_note_list_query, is_reminder_list_query, safe_calc
 from solus.web.server import SolusWebApp, create_web_server
 
 
@@ -32,9 +33,14 @@ class TestDailyTools(unittest.TestCase):
         self.assertIn("note_list", detect_needed_tools("Tolong catat beli kopi"))
         self.assertIn("reminder", detect_needed_tools("Ingatkan saya rapat jam 9"))
         self.assertIn("memory_recall", detect_needed_tools("Kamu ingat gak dulu aku cerita apa?"))
+        self.assertTrue(is_note_list_query("apa catatan saya hari ini"))
+        self.assertFalse(is_note_list_query("catat beli kopi"))
+        self.assertTrue(is_reminder_list_query("apa pengingat saya hari ini"))
+        self.assertFalse(is_reminder_list_query("ingatkan saya rapat jam 9"))
 
         parsed = parse_tool_call("[TOOL_CALL: note_list | add:Beli beras]")
         self.assertEqual(parsed, ("note_list", "add:Beli beras"))
+        self.assertEqual(parse_tool_call("[TOOL_CALL: note_list]"), ("note_list", ""))
 
         with tempfile.TemporaryDirectory() as tmp:
             store = MemoryStore(Path(tmp) / "solus.db")
@@ -140,6 +146,8 @@ class TestWebServer(unittest.TestCase):
                     self.assertTrue(dedup_res["ok"])
                     mems = web_http.get(f"{base}/api/memories").json()["memories"]
                     self.assertEqual(len(mems), 1)
+                    self.assertTrue(web_http.post(f"{base}/api/memories/update", json={"id": mems[0]["id"], "content": "Suka kerja pagi"}).json()["ok"])
+                    self.assertEqual(web_http.get(f"{base}/api/memories").json()["memories"][0]["content"], "Suka kerja pagi")
                     self.assertTrue(web_http.post(f"{base}/api/memories/delete", json={"id": mems[0]["id"]}).json()["ok"])
                     self.assertEqual(web_http.get(f"{base}/api/memories").json()["memories"], [])
 

@@ -18,6 +18,28 @@ BASE_PERSONA_PROMPT = (
 )
 
 _JSON_OBJ_RE = re.compile(r"\{.*\}", re.DOTALL)
+_QUESTION_RE = re.compile(
+    r"(\?$|\b(?:apa|apakah|siapa|kapan|dimana|di\s+mana|kemana|berapa|kenapa|mengapa|bagaimana|gimana|sebutkan|jelaskan|bisakah|ingat\s+gak|inget\s+gak)\b)",
+    re.IGNORECASE,
+)
+_PERSONAL_FACT_RE = re.compile(
+    r"\b(?:saya|aku|gue|gw|nama|tinggal|kerja|bekerja|hobi|suka|benci|alergi|favorit|punya)\b",
+    re.IGNORECASE,
+)
+_EPHEMERAL_MEM_RE = re.compile(
+    r"\b(?:saat\s+ini|pukul\s+\d|jam\s+\d{1,2}[.:]\d{2}|hari\s+ini|sekarang)\b",
+    re.IGNORECASE,
+)
+
+
+def _should_extract_memory(user_text: str, allow_memory_extract: bool) -> bool:
+    if not allow_memory_extract:
+        return False
+    stripped = user_text.strip()
+    if not stripped or _QUESTION_RE.search(stripped):
+        return False
+    return bool(_PERSONAL_FACT_RE.search(stripped))
+
 
 
 @dataclass
@@ -159,7 +181,7 @@ def update_compass_and_memories(
         store.update_compass(session_id, compass.to_dict())
         return compass
 
-    should_extract = allow_memory_extract and not user_text.strip().endswith("?")
+    should_extract = _should_extract_memory(user_text, allow_memory_extract)
     if should_extract:
         prompt = (
             "Perbarui ringkasan arah obrolan dan ekstrak fakta pribadi baru tentang pemilik (jika ada). "
@@ -198,9 +220,11 @@ def update_compass_and_memories(
 
         new_mem = data.get("new_memory") if should_extract else None
         if isinstance(new_mem, dict) and new_mem.get("content"):
-            key = str(new_mem.get("key") or f"fact_{len(user_text)}")
-            category = str(new_mem.get("category") or "personal")
-            store.upsert_memory(key=key, content=str(new_mem["content"]), category=category)
+            mem_content = str(new_mem["content"]).strip()
+            if mem_content and not _EPHEMERAL_MEM_RE.search(mem_content):
+                key = str(new_mem.get("key") or f"fact_{len(user_text)}")
+                category = str(new_mem.get("category") or "personal")
+                store.upsert_memory(key=key, content=mem_content, category=category)
         return compass
     except Exception:
         if not compass.topic:

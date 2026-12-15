@@ -28,7 +28,7 @@ _ALLOWED_FUNCS = {
     "max": max,
 }
 
-_TOOL_CALL_RE = re.compile(r"\[TOOL_CALL:\s*([a-z_]+)\s*\|\s*([^\]]+)\]", re.IGNORECASE)
+_TOOL_CALL_RE = re.compile(r"\[TOOL_CALL:\s*([a-z_]+)(?:\s*\|\s*([^\]]*))?\]", re.IGNORECASE)
 _MATH_HINT_RE = re.compile(r"\d+\s*[\+\-\*\/\%\^]\s*\d+")
 
 TOOL_DESCRIPTIONS: dict[str, str] = {
@@ -101,6 +101,30 @@ def extract_explicit_reminder_add(user_text: str) -> str | None:
     m = _EXPLICIT_REMINDER_RE.match(user_text.strip())
     return m.group(1).strip().rstrip(".") if m and len(m.group(1).strip().rstrip(".")) >= 2 else None
 
+
+_NOTE_LIST_QUERY_RE = re.compile(
+    r"\b(?:apa|daftar|cek|lihat|tampilkan|list|ada)\b.*\b(?:catatan|to-?do|daftar\s+belanja|list\s+tugas)\b"
+    r"|\b(?:catatan|to-?do)\s+(?:saya|aku|hari\s+ini)\b",
+    re.IGNORECASE,
+)
+_REMINDER_LIST_QUERY_RE = re.compile(
+    r"\b(?:apa|daftar|cek|lihat|tampilkan|list|ada)\b.*\b(?:pengingat|reminder|agenda|jadwal)\b"
+    r"|\b(?:pengingat|reminder|agenda|jadwal)\s+(?:saya|aku|hari\s+ini)\b",
+    re.IGNORECASE,
+)
+
+
+def is_note_list_query(user_text: str) -> bool:
+    if extract_explicit_note_add(user_text):
+        return False
+    return bool(_NOTE_LIST_QUERY_RE.search(user_text.strip()))
+
+
+def is_reminder_list_query(user_text: str) -> bool:
+    if extract_explicit_reminder_add(user_text):
+        return False
+    return bool(_REMINDER_LIST_QUERY_RE.search(user_text.strip()))
+
 def detect_needed_tools(user_text: str) -> list[str]:
     """Return only relevant tool names based on lightweight intent signals."""
     low = user_text.lower()
@@ -128,7 +152,7 @@ def parse_tool_call(text: str) -> tuple[str, str] | None:
     match = _TOOL_CALL_RE.search(text)
     if not match:
         return None
-    return match.group(1).strip().lower(), match.group(2).strip()
+    return match.group(1).strip().lower(), (match.group(2) or "").strip()
 
 
 @dataclass(frozen=True)
