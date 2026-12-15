@@ -182,5 +182,13 @@ class TestWebServer(unittest.TestCase):
         self.assertNotIn("note_list", detect_needed_tools("bagaimana menurutmu dengan catatan saya"))
 
 
+    def test_safe_calc_multiarg_and_explicit_daily_done_del(self) -> None:
+        from solus.tools.daily import extract_explicit_daily_action, safe_calc
+        self.assertEqual(safe_calc("max(3, 9) + min(10, 4)"), "13")
+        self.assertEqual(safe_calc("10,000 + 500"), "10500")
+        self.assertEqual(extract_explicit_daily_action("selesai catatan #1"), ("note_list", "done:1"))
+        self.assertEqual(extract_explicit_daily_action("hapus pengingat 2"), ("reminder", "del:2"))
+
+
 if __name__ == "__main__":
     unittest.main()

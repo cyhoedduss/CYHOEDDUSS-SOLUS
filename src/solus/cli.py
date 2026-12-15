@@ -15,6 +15,7 @@ from solus.session import ContextBuilder, SessionCompass, update_compass_and_mem
 from solus.tools import DailyToolset, detect_needed_tools, parse_tool_call
 from solus.tools.daily import (
     extract_explicit_calc,
+    extract_explicit_daily_action,
     extract_explicit_memory_save,
     extract_explicit_note_add,
     extract_explicit_reminder_add,
@@ -238,6 +239,8 @@ def main(argv: list[str] | None = None) -> int:
             if explicit_fact := extract_explicit_memory_save(user_text):
                 pre_execs.append(toolset.execute("memory_recall", f"save: personal | {explicit_fact}"))
                 needed_tools = [t for t in needed_tools if t != "memory_recall"]
+            if explicit_action := extract_explicit_daily_action(user_text):
+                pre_execs.append(toolset.execute(explicit_action[0], explicit_action[1]))
             if explicit_note := extract_explicit_note_add(user_text):
                 pre_execs.append(toolset.execute("note_list", f"add: {explicit_note}"))
                 needed_tools = [t for t in needed_tools if t != "note_list"]

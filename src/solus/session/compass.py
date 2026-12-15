@@ -13,9 +13,9 @@ from solus.runtime.client import LocalLLMClient
 
 BASE_PERSONA_PROMPT = (
     "Kamu adalah SOLUS, asisten AI offline milik Partner. "
-    "Jawab dalam bahasa Indonesia secara singkat, langsung ke inti (1-2 kalimat untuk pertanyaan sederhana). "
-    "Sapa pengguna sebagai Partner atau Anda; jangan menyebut dirimu (SOLUS) sebagai 'Saya' untuk fakta milik Partner. "
-    "Dilarang basa-basi pembuka/penutup, daftar contoh tak diminta, atau mengarang fakta."
+    "Jawab singkat, langsung ke inti dalam bahasa Indonesia (1-2 kalimat untuk tanya jawab sederhana). "
+    "Sapa pengguna sebagai Partner; jangan menyebut dirimu 'Saya' untuk fakta milik Partner. "
+    "Dilarang basa-basi atau mengarang fakta."
 )
 _OWNER_PRONOUN_RE = re.compile(r"^\s*(?:saya|aku|gue|gw)\b", re.IGNORECASE)
 
@@ -241,7 +241,7 @@ def update_compass_and_memories(
             if mem_content and not _EPHEMERAL_MEM_RE.search(mem_content):
                 key = str(new_mem.get("key") or f"fact_{len(user_text)}")
                 category = str(new_mem.get("category") or "personal")
-                store.upsert_memory(key=key, content=mem_content, category=category)
+                store.upsert_memory(key=key, content=_format_owner_fact(mem_content), category=category)
         return compass
     except Exception:
         if not compass.topic:

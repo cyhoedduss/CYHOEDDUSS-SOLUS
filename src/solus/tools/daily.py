@@ -47,7 +47,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
 
 def safe_calc(expression: str) -> str:
     """Safely evaluate basic arithmetic expressions via AST (no eval)."""
-    cleaned = _normalize_math_expr(expression.strip()).replace("^", "**").replace(",", "")
+    cleaned = re.sub(r"(?<=\d),(?=\d{3}\b)", "", _normalize_math_expr(expression.strip()).replace("^", "**"))
     if not cleaned or len(cleaned) > 120:
         return "Ekspresi matematika tidak valid."
 
@@ -97,6 +97,35 @@ def extract_explicit_memory_save(user_text: str) -> str | None:
 
 _EXPLICIT_NOTE_RE = re.compile(r"^(?:tolong\s+)?(?:catat(?:kan)?|tambah\s+catatan|buat\s+catatan)[:\s,]+(.+)$", re.IGNORECASE)
 _EXPLICIT_REMINDER_RE = re.compile(r"^(?:tolong\s+)?(?:ingatkan(?:\s+saya|\s+aku)?|buat\s+pengingat|tambah\s+pengingat)[:\s,]+(.+)$", re.IGNORECASE)
+
+_DAILY_DONE_RE = re.compile(
+    r"^(?:tolong\s+)?(?:selesai(?:kan)?|tandai\s+selesai|centang)\s+(catatan|to-?do|pengingat|reminder)\s*#?(\d+)\b"
+    r"|^(?:tolong\s+)?tandai\s+(catatan|to-?do|pengingat|reminder)\s*#?(\d+)\s+selesai\b",
+    re.IGNORECASE,
+)
+_DAILY_DEL_RE = re.compile(
+    r"^(?:tolong\s+)?(?:hapus|buang|delete)\s+(catatan|to-?do|pengingat|reminder)\s*#?(\d+)\b",
+    re.IGNORECASE,
+)
+
+
+def extract_explicit_daily_action(user_text: str) -> tuple[str, str] | None:
+    """Detect explicit done/delete commands for notes or reminders by ID."""
+    text = user_text.strip()
+    m_done = _DAILY_DONE_RE.match(text)
+    if m_done:
+        kind = (m_done.group(1) or m_done.group(3) or "").lower()
+        item_id = m_done.group(2) or m_done.group(4)
+        tool = "reminder" if kind in {"pengingat", "reminder"} else "note_list"
+        return tool, f"done:{item_id}"
+    m_del = _DAILY_DEL_RE.match(text)
+    if m_del:
+        kind = m_del.group(1).lower()
+        item_id = m_del.group(2)
+        tool = "reminder" if kind in {"pengingat", "reminder"} else "note_list"
+        return tool, f"del:{item_id}"
+    return None
+
 
 def extract_explicit_note_add(user_text: str) -> str | None:
     if extract_explicit_memory_save(user_text): return None
@@ -313,6 +342,7 @@ class DailyToolset:
                 body = arg[5:].strip()
                 cat, content = [p.strip() for p in body.split("|", 1)] if "|" in body else ("personal", body)
                 if not content: return ToolExecution(name, arg, "Isi memori tidak boleh kosong.")
+                content = re.sub(r"^\s*(?:saya|aku|gue|gw)\b", "Partner", content, count=1, flags=re.IGNORECASE)
                 cc = cat.lower() if cat.lower() in {"personal", "work", "preference", "profile", "general"} else "personal"
                 key = re.sub(r"[^a-z0-9]+", "_", content.lower()).strip("_")[:40] or "fact"
                 self.store.upsert_memory(key=key, content=content, category=cc, importance=2)

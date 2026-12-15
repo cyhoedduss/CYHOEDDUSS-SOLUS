@@ -22,6 +22,7 @@ from solus.session import ContextBuilder, SessionCompass, update_compass_and_mem
 from solus.tools import DailyToolset, detect_needed_tools, parse_tool_call
 from solus.tools.daily import (
     extract_explicit_calc,
+    extract_explicit_daily_action,
     extract_explicit_memory_save,
     extract_explicit_note_add,
     extract_explicit_reminder_add,
@@ -221,7 +222,7 @@ HTML_PAGE = r"""<!doctype html>
       <div id="messages" class="messages"></div>
       <div class="composer">
         <textarea id="input" rows="1" placeholder="Tulis pesan ke SOLUS..." onkeydown="onKey(event)"></textarea>
-        <button class="primary" onclick="send()">Kirim</button>
+        <button id="sendBtn" class="primary" onclick="send()">Kirim</button>
       </div>
     </div>
   </div>
@@ -542,43 +543,64 @@ function onKey(e) {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
 }
 
+let activeAbort = null;
+
 async function send() {
+  const btn = document.getElementById('sendBtn');
+  if (activeAbort) {
+    activeAbort.abort();
+    return;
+  }
   const inp = document.getElementById('input');
   const text = inp.value.trim();
   if (!text) return;
   inp.value = '';
   appendMsg('user', text);
-  const bodyEl = appendMsg('assistant', '...');
+  const bodyEl = appendMsg('assistant', 'Berpikir...');
 
-  const resp = await fetch('/api/chat', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({session_id: currentSession, message: text})
-  });
-  const reader = resp.body.getReader();
-  const dec = new TextDecoder();
+  activeAbort = new AbortController();
+  btn.textContent = 'Stop';
+  btn.style.background = '#dc2626';
   let full = '';
-  let buf = '';
-  while (true) {
-    const {value, done} = await reader.read();
-    if (done) break;
-    buf += dec.decode(value, {stream: true});
-    const lines = buf.split('\n');
-    buf = lines.pop();
-    for (const line of lines) {
-      if (!line.startsWith('data: ')) continue;
-      const payload = JSON.parse(line.slice(6));
-      if (payload.delta) {
-        full += payload.delta;
-        bodyEl.innerHTML = renderMarkdown(full);
-      }
-      if (payload.tps) {
-        document.getElementById('tpsPill').textContent = payload.tps + ' tok/s';
-      }
-      if (payload.done) {
-        await loadMessages();
+  try {
+    const resp = await fetch('/api/chat', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({session_id: currentSession, message: text}),
+      signal: activeAbort.signal
+    });
+    const reader = resp.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const {value, done} = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, {stream: true});
+      const lines = buf.split('\n');
+      buf = lines.pop();
+      for (const line of lines) {
+        if (!line.startsWith('data: ')) continue;
+        const payload = JSON.parse(line.slice(6));
+        if (payload.delta) {
+          full += payload.delta;
+          bodyEl.innerHTML = renderMarkdown(full);
+        }
+        if (payload.tps) {
+          document.getElementById('tpsPill').textContent = payload.tps + ' tok/s';
+        }
+        if (payload.done) {
+          await loadMessages();
+        }
       }
     }
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      bodyEl.innerHTML = renderMarkdown((full || '') + '\n\n*(Dihentikan)*');
+    }
+  } finally {
+    activeAbort = null;
+    btn.textContent = 'Kirim';
+    btn.style.background = '';
   }
 }
 
@@ -947,6 +969,8 @@ def _make_handler(app: SolusWebApp) -> type[BaseHTTPRequestHandler]:
                 if explicit_fact := extract_explicit_memory_save(user_text):
                     pre_execs.append(app.toolset.execute("memory_recall", f"save: personal | {explicit_fact}"))
                     needed_tools = [t for t in needed_tools if t != "memory_recall"]
+                if explicit_action := extract_explicit_daily_action(user_text):
+                    pre_execs.append(app.toolset.execute(explicit_action[0], explicit_action[1]))
                 if explicit_note := extract_explicit_note_add(user_text):
                     pre_execs.append(app.toolset.execute("note_list", f"add: {explicit_note}"))
                     needed_tools = [t for t in needed_tools if t != "note_list"]
@@ -1033,8 +1057,13 @@ def _make_handler(app: SolusWebApp) -> type[BaseHTTPRequestHandler]:
                         },
                         daemon=True,
                     ).start()
+                except (BrokenPipeError, ConnectionResetError):
+                    return
                 except Exception as exc:
-                    emit({"delta": f"\n[Error]: {exc}", "done": True})
+                    try:
+                        emit({"delta": f"\n[Error]: {exc}", "done": True})
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        pass
                 return
 
             self._send_json({"error": "Not found"}, status=HTTPStatus.NOT_FOUND)
