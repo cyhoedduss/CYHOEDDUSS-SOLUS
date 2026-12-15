@@ -79,7 +79,7 @@ def safe_calc(expression: str) -> str:
 
 
 _EXPLICIT_SAVE_RE = re.compile(
-    r"^(?:tolong\s+)?(?:ingat\s+bahwa|ingat\s+ya|inget\s+ya|tolong\s+ingat(?:\s+bahwa)?|simpan\s+memori|simpan\s+tentang\s+saya|catat\s+tentang\s+saya)[:\s,]+(.+)$",
+    r"^(?:tolong\s+)?(?:ingat\s+(?!gak\b|tidak\b|nggak\b|ngga\b|kah\b)(?:bahwa\s+|ya\s+)?|inget\s+ya\s+|simpan\s+memori\s+|simpan\s+tentang\s+saya\s+|catat\s+tentang\s+saya\s+)[:\s,]*(.+)$",
     re.IGNORECASE,
 )
 
