@@ -6,6 +6,7 @@ Asisten AI pribadi **100% offline & local-first** untuk perangkat seluler (Andro
 - **Runtime Lokal (`src/solus/runtime/`)**: Pengelola siklus hidup `llama-server` (`q8_0` KV cache, `--jinja`, auto-shutdown) dan klien streaming SSE (`httpx`) dengan metrik `tok/s`.
 - **Konteks & Memori (`src/solus/session/`, `src/solus/memory/`)**: `SessionCompass` untuk kesinambungan topik, `ContextBuilder` 3-lapis untuk *prefix caching*, serta `MemoryStore` (SQLite FTS5 + riwayat obrolan terenkripsi Fernet + deduplikasi).
 - **Daily Tools (`src/solus/tools/daily.py`)**: Alat harian ringan (`note_list`, `reminder`, `quick_calc`, `memory_recall`) dengan eksekusi instan, auto-split `due_at` pengingat, dan dukungan operator `x`, `×`, `÷`.
+- **Mode Jaringan Server/Client (`src/solus/runtime/network.py`)**: Hubungkan HP luar (Client) ke HP rumah (Server) via Tailscale *userspace* atau LAN dengan PIN 6 digit; model lokal di HP Client otomatis dimatikan untuk menghemat RAM. Lihat [Panduan Mode Server & Client](docs/REMOTE_SERVER_GUIDE.md).
 - **Web UI Amber-Gold (`src/solus/web/server.py`)**: Tampilan responsif adaptasi CYHOEDDUSS-MNEMOS, auto-buka browser saat `solus` dijalankan, tombol **Fullscreen** (`⛶`/`🗗`), tab **Memori** & **Harian** (edit `✎`, hapus `🗑`, dan **Rapikan**), manajemen sesi, serta tombol **Keluar** yang mematikan server secara bersih.
 
 ## Instalasi di Android Termux
@@ -46,3 +47,7 @@ Setelah itu, kompilasi `llama-server` dari `[https://github.com/ggml-org/llama.c
   ```bash
   python3 -m unittest discover -s tests -v
   ```
+
+## Mode Server & Client Jarak Jauh
+
+Ingin menjalankan model di HP rumah dan mengaksesnya dari luar rumah lewat HP lain? Baca panduan lengkapnya di [docs/REMOTE_SERVER_GUIDE.md](docs/REMOTE_SERVER_GUIDE.md).
