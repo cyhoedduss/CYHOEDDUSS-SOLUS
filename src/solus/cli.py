@@ -8,7 +8,7 @@ import threading
 import uuid
 
 from solus import __version__
-from solus.config import SolusConfig
+from solus.config import MODEL_CATALOG, SolusConfig, find_catalog_model
 from solus.memory import MemoryStore
 from solus.runtime import LlamaServerError, LlamaServerManager, LocalLLMClient
 from solus.session import ContextBuilder, SessionCompass, update_compass_and_memories
@@ -43,6 +43,7 @@ def handle_slash_command(
 
     if cmd == "/models":
         models = config.discover_models()
+        installed_names = {m.name for m in models}
         if not models:
             print(f"[SOLUS] Belum ada file .gguf di {config.model_dir}")
         else:
@@ -50,6 +51,33 @@ def handle_slash_command(
             for m in models:
                 marker = " (aktif)" if manager.active_model == m.path else ""
                 print(f"  - {m.name} ({m.size_gb} GB){marker}")
+        print("[SOLUS] Katalog model (/pull <id>):")
+        for c in MODEL_CATALOG:
+            status = " (terpasang)" if c.filename in installed_names else ""
+            print(f"  - {c.id}: {c.name} [{c.tier}, {c.size_gb:.2f} GB, RAM ~{c.ram_gb} GB]{status}")
+        return True, compass
+
+    if cmd == "/pull":
+        if not arg:
+            print("[SOLUS] Gunakan: /pull <id_model> (lihat daftar dengan /models)")
+            return True, compass
+        item = find_catalog_model(arg)
+        if item is None:
+            print(f"[SOLUS] Model '{arg}' tidak ditemukan di katalog. Cek /models.")
+            return True, compass
+        print(f"[SOLUS] Mengunduh {item.filename} ({item.size_gb:.2f} GB)...")
+        last_pct = [-1]
+        def _prog(done: int, total: int) -> None:
+            if total > 0:
+                pct = int(done * 100 / total)
+                if pct >= last_pct[0] + 5 or pct == 100:
+                    last_pct[0] = pct
+                    print(f"\r[SOLUS] Progres: {pct}% ({done // (1024*1024)}/{total // (1024*1024)} MB)", end="", flush=True)
+        try:
+            dest = config.download_catalog_model(item, progress_cb=_prog)
+            print(f"\n[SOLUS] Selesai: {dest.name}. Aktifkan dengan: /use {item.filename}")
+        except Exception as exc:
+            print(f"\n[SOLUS] Gagal mengunduh model: {exc}")
         return True, compass
 
     if cmd == "/use":
@@ -58,6 +86,7 @@ def handle_slash_command(
             return True, compass
         try:
             active = manager.restart(arg)
+            config.set_preferred_model(active.name)
             if context_builder is not None:
                 context_builder.active_model_name = active.name
             print(f"[SOLUS] Model aktif diganti ke: {active.name}")
@@ -115,7 +144,7 @@ def handle_slash_command(
         return True, compass
 
     print(
-        "[SOLUS] Perintah: /models, /use <model>, /mode <chat|precise>, "
+        "[SOLUS] Perintah: /models, /pull <id>, /use <model>, /mode <chat|precise>, "
         "/remember <fakta>, /memories, /compass, /new, /status, /exit"
     )
     return True, compass

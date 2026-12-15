@@ -174,5 +174,13 @@ class TestWebServer(unittest.TestCase):
                 store.close()
 
 
+    def test_opinion_query_does_not_bypass_note_list(self) -> None:
+        from solus.tools.daily import is_note_list_query
+        self.assertTrue(is_note_list_query("tampilkan catatan saya"))
+        self.assertFalse(is_note_list_query("bagaimana menurutmu dengan catatan saya"))
+        from solus.tools.daily import detect_needed_tools
+        self.assertNotIn("note_list", detect_needed_tools("bagaimana menurutmu dengan catatan saya"))
+
+
 if __name__ == "__main__":
     unittest.main()

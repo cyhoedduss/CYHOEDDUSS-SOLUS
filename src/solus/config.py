@@ -1,10 +1,13 @@
-"""Configuration, GGUF model discovery, and adaptive sampling presets for SOLUS."""
+"""Configuration, GGUF model discovery, model catalog, and adaptive sampling presets."""
 
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+
+import httpx
 
 
 @dataclass(frozen=True)
@@ -55,6 +58,78 @@ class ModelInfo:
         return round(self.size_bytes / (1024**3), 2)
 
 
+@dataclass(frozen=True)
+class CatalogModel:
+    """Curated Termux-friendly GGUF model entry available for download."""
+
+    id: str
+    name: str
+    filename: str
+    url: str
+    size_gb: float
+    ram_gb: float
+    tier: str
+    description: str
+
+
+MODEL_CATALOG: tuple[CatalogModel, ...] = (
+    CatalogModel(
+        id="qwen3-1.7b",
+        name="Qwen3-1.7B",
+        filename="Qwen3-1.7B-Q4_K_M.gguf",
+        url="https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf",
+        size_gb=1.11,
+        ram_gb=2.0,
+        tier="Tercepat di HP",
+        description="Paling ringan & cepat di CPU HP (~7-9 tok/s).",
+    ),
+    CatalogModel(
+        id="qwen2.5-3b",
+        name="Qwen2.5-3B-Instruct",
+        filename="qwen2.5-3b-instruct-q4_k_m.gguf",
+        url="https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf",
+        size_gb=1.97,
+        ram_gb=3.2,
+        tier="Seimbang",
+        description="Lebih pintar dari 1.7B tanpa seberat 4B (~5-6 tok/s di CPU HP).",
+    ),
+    CatalogModel(
+        id="qwen3-4b-2507",
+        name="Qwen3-4B-Instruct-2507",
+        filename="Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+        url="https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+        size_gb=2.50,
+        ram_gb=4.0,
+        tier="Berat (RAM >= 6 GB)",
+        description="Kualitas tinggi, tapi lambat di CPU HP (~3-4 tok/s).",
+    ),
+    CatalogModel(
+        id="gemma-3-4b",
+        name="Gemma-3-4B-it",
+        filename="gemma-3-4b-it-Q4_K_M.gguf",
+        url="https://huggingface.co/unsloth/gemma-3-4b-it-GGUF/resolve/main/gemma-3-4b-it-Q4_K_M.gguf",
+        size_gb=2.49,
+        ram_gb=4.0,
+        tier="Berat (RAM >= 6 GB)",
+        description="Prosa percakapan natural, tapi berat di CPU HP (~3-4 tok/s).",
+    ),
+)
+
+
+def find_catalog_model(query: str) -> CatalogModel | None:
+    """Find a curated catalog model by exact id, filename, or substring."""
+    cleaned = query.strip().lower()
+    if not cleaned:
+        return None
+    for item in MODEL_CATALOG:
+        if cleaned in {item.id.lower(), item.filename.lower(), item.name.lower()}:
+            return item
+    for item in MODEL_CATALOG:
+        if cleaned in item.id.lower() or cleaned in item.filename.lower() or cleaned in item.name.lower():
+            return item
+    return None
+
+
 def default_threads() -> int:
     """Return a conservative CPU thread count suitable for mobile/Termux."""
     cpus = os.cpu_count() or 4
@@ -94,11 +169,29 @@ class SolusConfig:
     def base_url(self) -> str:
         return f"http://{self.host}:{self.port}"
 
+    @property
+    def active_model_pref_path(self) -> Path:
+        assert self.data_dir is not None
+        return self.data_dir / "active_model.txt"
+
     def ensure_dirs(self) -> None:
         assert self.model_dir is not None and self.data_dir is not None
         self.home_dir.mkdir(parents=True, exist_ok=True)
         self.model_dir.mkdir(parents=True, exist_ok=True)
         self.data_dir.mkdir(parents=True, exist_ok=True)
+
+    def get_preferred_model(self) -> str | None:
+        """Return persisted preferred model filename if present."""
+        pref = self.active_model_pref_path
+        if not pref.is_file():
+            return None
+        name = pref.read_text(encoding="utf-8").strip()
+        return name or None
+
+    def set_preferred_model(self, filename: str) -> None:
+        """Persist preferred model filename across restarts."""
+        self.ensure_dirs()
+        self.active_model_pref_path.write_text(Path(filename).name, encoding="utf-8")
 
     def discover_models(self) -> list[ModelInfo]:
         """List all .gguf models in model_dir sorted by filename."""
@@ -120,6 +213,10 @@ class SolusConfig:
     def resolve_model_path(self, model_name: str | None = None) -> Path | None:
         """Resolve a model name or partial substring to a local GGUF path."""
         assert self.model_dir is not None
+        if model_name is None:
+            preferred = self.get_preferred_model()
+            if preferred and (self.model_dir / preferred).is_file():
+                return self.model_dir / preferred
         target = model_name or self.default_model
         direct = Path(target)
         if direct.is_file():
@@ -138,3 +235,49 @@ class SolusConfig:
         if model_name is None and discovered:
             return discovered[0].path
         return None
+
+    def delete_local_model(self, filename: str) -> bool:
+        """Safely delete a .gguf file inside model_dir without path traversal."""
+        assert self.model_dir is not None
+        safe_name = Path(filename).name
+        if not safe_name or safe_name != filename or not safe_name.lower().endswith(".gguf"):
+            return False
+        target = self.model_dir / safe_name
+        if not target.is_file():
+            return False
+        target.unlink()
+        if self.get_preferred_model() == safe_name and self.active_model_pref_path.exists():
+            self.active_model_pref_path.unlink()
+        return True
+
+    def download_catalog_model(
+        self,
+        item: CatalogModel,
+        progress_cb: Callable[[int, int], None] | None = None,
+    ) -> Path:
+        """Stream-download a catalog GGUF model to .part and atomically rename."""
+        self.ensure_dirs()
+        assert self.model_dir is not None
+        dest = self.model_dir / item.filename
+        if dest.is_file():
+            return dest
+        part = self.model_dir / f"{item.filename}.part"
+        try:
+            with httpx.stream("GET", item.url, follow_redirects=True, timeout=60.0) as resp:
+                resp.raise_for_status()
+                total = int(resp.headers.get("content-length") or 0)
+                downloaded = 0
+                with part.open("wb") as fh:
+                    for chunk in resp.iter_bytes(chunk_size=1024 * 256):
+                        if not chunk:
+                            continue
+                        fh.write(chunk)
+                        downloaded += len(chunk)
+                        if progress_cb is not None:
+                            progress_cb(downloaded, total)
+            part.replace(dest)
+            return dest
+        except Exception:
+            if part.exists():
+                part.unlink(missing_ok=True)
+            raise

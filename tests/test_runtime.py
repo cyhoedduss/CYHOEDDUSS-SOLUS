@@ -12,7 +12,7 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from solus.config import SolusConfig
+from solus.config import MODEL_CATALOG, SolusConfig, find_catalog_model
 from solus.runtime import LlamaServerManager, LocalLLMClient, strip_thinking_blocks
 
 
@@ -134,6 +134,31 @@ class TestLocalLLMClient(unittest.TestCase):
         self.assertEqual("".join(c.delta for c in client.stream_chat([{"role": "user", "content": "hi"}])), "Halo!")
         client.close()
         http.close()
+
+
+    def test_model_catalog_and_preferred_model(self) -> None:
+        item = find_catalog_model("qwen3-4b-2507")
+        self.assertIsNotNone(item)
+        assert item is not None
+        self.assertEqual(item.filename, "Qwen3-4B-Instruct-2507-Q4_K_M.gguf")
+        self.assertGreaterEqual(len(MODEL_CATALOG), 3)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = SolusConfig(home_dir=Path(tmp))
+            cfg.ensure_dirs()
+            assert cfg.model_dir is not None
+            m1 = cfg.model_dir / "Qwen3-1.7B-Q4_K_M.gguf"
+            m2 = cfg.model_dir / "Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
+            m1.write_bytes(b"1")
+            m2.write_bytes(b"2")
+            self.assertEqual(cfg.resolve_model_path(), m1)
+            cfg.set_preferred_model(m2.name)
+            self.assertEqual(cfg.get_preferred_model(), m2.name)
+            self.assertEqual(cfg.resolve_model_path(), m2)
+            self.assertFalse(cfg.delete_local_model("../escape.gguf"))
+            self.assertTrue(cfg.delete_local_model(m2.name))
+            self.assertFalse(m2.exists())
+            self.assertIsNone(cfg.get_preferred_model())
 
 
 if __name__ == "__main__":

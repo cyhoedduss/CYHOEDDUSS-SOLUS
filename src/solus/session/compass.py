@@ -12,10 +12,16 @@ from solus.memory.store import MemoryItem, MemoryStore
 from solus.runtime.client import LocalLLMClient
 
 BASE_PERSONA_PROMPT = (
-    "Kamu adalah SOLUS, asisten AI offline milik pengguna. "
+    "Kamu adalah SOLUS, asisten AI offline milik Partner. "
     "Jawab dalam bahasa Indonesia secara singkat, langsung ke inti (1-2 kalimat untuk pertanyaan sederhana). "
+    "Sapa pengguna sebagai Partner atau Anda; jangan menyebut dirimu (SOLUS) sebagai 'Saya' untuk fakta milik Partner. "
     "Dilarang basa-basi pembuka/penutup, daftar contoh tak diminta, atau mengarang fakta."
 )
+_OWNER_PRONOUN_RE = re.compile(r"^\s*(?:saya|aku|gue|gw)\b", re.IGNORECASE)
+
+
+def _format_owner_fact(text: str) -> str:
+    return _OWNER_PRONOUN_RE.sub("Partner", text.strip(), count=1)
 
 _JSON_OBJ_RE = re.compile(r"\{.*\}", re.DOTALL)
 _QUESTION_RE = re.compile(
@@ -135,13 +141,24 @@ class ContextBuilder:
                     seen_ids.add(extra.id)
         non_profile = [m for m in recalled if m.category != "profile"]
         if non_profile:
-            mem_lines = [f"- ({m.category}) {m.content}" for m in non_profile]
+            mem_lines = [f"- ({m.category}) {_format_owner_fact(m.content)}" for m in non_profile]
             blocks.append(
-                "[Fakta Pemilik — HANYA sebutkan fakta yang tertulis persis di daftar ini; "
-                "dilarang menambah, menebak, atau mengarang hal lain:]\n" + "\n".join(mem_lines)
+                "[Fakta tentang Partner (PENGGUNA, bukan dirimu SOLUS) — jawab HANYA yang ditanyakan, "
+                "jangan tambahkan fakta lain yang tidak ditanyakan:]\n" + "\n".join(mem_lines)
             )
         elif any(w in low_q for w in ("saya", "aku", "gue", "gw")) and low_q.strip().endswith("?"):
-            blocks.append("[Fakta Pemilik: belum ada data tersimpan. Katakan belum tahu, dilarang mengarang.]")
+            blocks.append("[Fakta tentang Partner: belum ada data tersimpan. Katakan belum tahu, dilarang mengarang.]")
+
+        if any(k in low_q for k in ("catatan", "to-do", "todo", "daftar belanja")):
+            notes = self.store.list_notes(include_done=False)
+            if notes:
+                blocks.append("[Catatan Aktif Partner]\n" + "\n".join(f"- #{n.id} {n.content}" for n in notes[:10]))
+        if any(k in low_q for k in ("pengingat", "reminder", "jadwal", "agenda")):
+            rems = self.store.list_reminders(include_done=False)
+            if rems:
+                blocks.append("[Pengingat Aktif Partner]\n" + "\n".join(
+                    f"- #{r.id} {r.content}" + (f" ({r.due_at})" if r.due_at else "") for r in rems[:10]
+                ))
 
         return "\n\n".join(blocks)
 

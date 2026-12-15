@@ -15,7 +15,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from solus import __version__
-from solus.config import SolusConfig
+from solus.config import MODEL_CATALOG, SolusConfig, find_catalog_model
 from solus.memory import MemoryStore
 from solus.runtime import LlamaServerError, LlamaServerManager, LocalLLMClient
 from solus.session import ContextBuilder, SessionCompass, update_compass_and_memories
@@ -463,29 +463,77 @@ async function switchTab(tab, btn) {
   if (tab === 'models') {
     const r = await fetch('/api/models');
     const d = await r.json();
+    const secL = document.createElement('div');
+    secL.style.cssText = 'font-size:11px;color:#fbbf24;margin:4px 0 6px;font-weight:700;';
+    secL.textContent = 'Model Lokal (' + d.models.length + ')';
+    body.appendChild(secL);
+    if (!d.models.length) {
+      const em = document.createElement('div'); em.className = 'item-card';
+      em.textContent = 'Belum ada file .gguf lokal.'; body.appendChild(em);
+    }
     d.models.forEach(m => {
       const card = document.createElement('div'); card.className = 'item-card';
-      card.innerHTML = `<span class="item-title">${m.name} (${m.size_gb} GB)</span>`;
-      const btnUse = document.createElement('button'); btnUse.textContent = 'Pakai';
-      btnUse.onclick = async () => {
-        await fetch('/api/models/use', {
-          method:'POST', headers:{'Content-Type':'application/json'},
-          body: JSON.stringify({model: m.name})
-        });
-        if (window.visualViewport) {
-  const _syncVp = () => {
-    document.body.style.height = window.visualViewport.height + 'px';
-    const box = document.getElementById('messages');
-    if (box) box.scrollTop = box.scrollHeight;
-  };
-  window.visualViewport.addEventListener('resize', _syncVp);
-  document.getElementById('prompt').addEventListener('focus', () => setTimeout(_syncVp, 150));
-}
-refreshStatus();
-        toggleSidebar(false);
-      };
-      card.appendChild(btnUse);
+      const title = document.createElement('span'); title.className = 'item-title';
+      title.textContent = `${m.name} (${m.size_gb} GB)` + (m.active ? ' • Aktif' : '');
+      card.appendChild(title);
+      if (!m.active) {
+        const btnUse = document.createElement('button'); btnUse.textContent = 'Pakai';
+        btnUse.onclick = async () => {
+          btnUse.disabled = true; btnUse.textContent = 'Memuat...';
+          const res = await fetch('/api/models/use', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({model: m.name})});
+          const jr = await res.json();
+          if (!jr.ok) alert(jr.error || 'Gagal mengganti model');
+          refreshStatus(); switchTab('models', btn);
+        };
+        const btnDel = document.createElement('button'); btnDel.textContent = '🗑'; btnDel.title = 'Hapus model';
+        btnDel.onclick = async () => {
+          if (!confirm('Hapus file model ' + m.name + '?')) return;
+          await fetch('/api/models/delete', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({model: m.name})});
+          switchTab('models', btn);
+        };
+        card.appendChild(btnUse); card.appendChild(btnDel);
+      }
       body.appendChild(card);
+    });
+    const secC = document.createElement('div');
+    secC.style.cssText = 'font-size:11px;color:#fbbf24;margin:10px 0 6px;font-weight:700;';
+    secC.textContent = 'Katalog Model (Unduh)';
+    body.appendChild(secC);
+    const ps = d.pull_status || {};
+    if (ps.status === 'downloading') {
+      const prog = document.createElement('div'); prog.className = 'item-card';
+      prog.style.cssText = 'font-size:11px;color:#fde68a;';
+      prog.textContent = `Mengunduh ${ps.filename || ''}... ${ps.percent || 0}%`;
+      body.appendChild(prog);
+      setTimeout(() => { if (activeTab === 'models') switchTab('models', btn); }, 1500);
+    } else if (ps.status === 'error' && ps.error) {
+      const err = document.createElement('div'); err.className = 'item-card';
+      err.style.cssText = 'font-size:11px;color:#fca5a5;';
+      err.textContent = 'Unduh gagal: ' + ps.error;
+      body.appendChild(err);
+    }
+    (d.catalog || []).forEach(c => {
+      const card = document.createElement('div'); card.className = 'item-card';
+      card.style.cssText = 'flex-direction:column;align-items:stretch;gap:4px;';
+      const top = document.createElement('div'); top.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:6px;';
+      const nm = document.createElement('span'); nm.className = 'item-title';
+      nm.textContent = `${c.name} [${c.tier}]`;
+      top.appendChild(nm);
+      if (c.installed) {
+        const bd = document.createElement('span'); bd.style.cssText = 'font-size:10px;color:#86efac;'; bd.textContent = 'Terpasang';
+        top.appendChild(bd);
+      } else {
+        const bdl = document.createElement('button'); bdl.textContent = `Unduh (${c.size_gb} GB)`;
+        bdl.disabled = ps.status === 'downloading';
+        bdl.onclick = async () => {
+          await fetch('/api/models/pull', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({id: c.id})});
+          switchTab('models', btn);
+        };
+        top.appendChild(bdl);
+      }
+      const desc = document.createElement('div'); desc.style.cssText = 'font-size:11px;color:#a69885;';
+      desc.textContent = `RAM ~${c.ram_gb} GB • ${c.description}`;
+      card.appendChild(top); card.appendChild(desc); body.appendChild(card);
     });
   }
 }
@@ -599,6 +647,52 @@ class SolusWebApp:
         self.toolset = DailyToolset(store=store)
         self.shutdown_event = threading.Event()
         self.server_ref: ThreadingHTTPServer | None = None
+        self._pull_lock = threading.Lock()
+        self._pull_state: dict[str, Any] = {
+            "status": "idle",
+            "model_id": None,
+            "filename": None,
+            "percent": 0,
+            "error": None,
+        }
+
+    def get_pull_status(self) -> dict[str, Any]:
+        with self._pull_lock:
+            return dict(self._pull_state)
+
+    def start_model_pull(self, model_id: str) -> tuple[bool, str]:
+        item = find_catalog_model(model_id)
+        if item is None:
+            return False, "Model tidak ditemukan di katalog"
+        with self._pull_lock:
+            if self._pull_state["status"] == "downloading":
+                return False, "Sedang ada unduhan model yang berjalan"
+            self._pull_state = {
+                "status": "downloading",
+                "model_id": item.id,
+                "filename": item.filename,
+                "percent": 0,
+                "error": None,
+            }
+
+        def _worker() -> None:
+            def _cb(done: int, total: int) -> None:
+                pct = int(done * 100 / total) if total > 0 else 0
+                with self._pull_lock:
+                    self._pull_state["percent"] = pct
+
+            try:
+                self.config.download_catalog_model(item, progress_cb=_cb)
+                with self._pull_lock:
+                    self._pull_state["status"] = "done"
+                    self._pull_state["percent"] = 100
+            except Exception as exc:
+                with self._pull_lock:
+                    self._pull_state["status"] = "error"
+                    self._pull_state["error"] = str(exc)
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return True, f"Mengunduh {item.filename}" 
 
     def get_status(self) -> dict[str, Any]:
         return {
@@ -684,11 +778,27 @@ def _make_handler(app: SolusWebApp) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/models":
+                active_name = app.manager.active_model.name if app.manager.active_model else None
+                discovered = app.config.discover_models()
+                installed = {m.name for m in discovered}
                 models = [
-                    {"name": m.name, "size_gb": m.size_gb}
-                    for m in app.config.discover_models()
+                    {"name": m.name, "size_gb": m.size_gb, "active": m.name == active_name}
+                    for m in discovered
                 ]
-                self._send_json({"models": models})
+                catalog = [
+                    {
+                        "id": c.id,
+                        "name": c.name,
+                        "filename": c.filename,
+                        "size_gb": c.size_gb,
+                        "ram_gb": c.ram_gb,
+                        "tier": c.tier,
+                        "description": c.description,
+                        "installed": c.filename in installed,
+                    }
+                    for c in MODEL_CATALOG
+                ]
+                self._send_json({"models": models, "catalog": catalog, "pull_status": app.get_pull_status()})
                 return
 
             self._send_json({"error": "Not found"}, status=HTTPStatus.NOT_FOUND)
@@ -789,10 +899,29 @@ def _make_handler(app: SolusWebApp) -> type[BaseHTTPRequestHandler]:
                 body = self._read_json()
                 try:
                     active = app.manager.restart(body.get("model", ""))
+                    app.config.set_preferred_model(active.name)
                     app.context_builder.active_model_name = active.name
                     self._send_json({"ok": True, "active_model": active.name})
                 except LlamaServerError as exc:
                     self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
+
+            if path == "/api/models/pull":
+                body = self._read_json()
+                ok, msg = app.start_model_pull(str(body.get("id") or ""))
+                status = HTTPStatus.OK if ok else HTTPStatus.BAD_REQUEST
+                self._send_json({"ok": ok, "message": msg}, status=status)
+                return
+
+            if path == "/api/models/delete":
+                body = self._read_json()
+                target = str(body.get("model") or "").strip()
+                active_name = app.manager.active_model.name if app.manager.active_model else None
+                if active_name and target == active_name:
+                    self._send_json({"ok": False, "error": "Tidak bisa menghapus model yang sedang aktif"}, status=HTTPStatus.BAD_REQUEST)
+                    return
+                ok = app.config.delete_local_model(target)
+                self._send_json({"ok": ok})
                 return
 
             if path == "/api/chat":

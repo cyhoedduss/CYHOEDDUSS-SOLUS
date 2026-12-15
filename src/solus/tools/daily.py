@@ -155,14 +155,20 @@ _REMINDER_LIST_QUERY_RE = re.compile(
 )
 
 
+_OPINION_QUERY_RE = re.compile(
+    r"\b(?:menurutmu|pendapatmu|komentarmu|saran|evaluasi|kenapa|mengapa|bagaimana|gimana)\b",
+    re.IGNORECASE,
+)
+
+
 def is_note_list_query(user_text: str) -> bool:
-    if extract_explicit_note_add(user_text):
+    if extract_explicit_note_add(user_text) or _OPINION_QUERY_RE.search(user_text):
         return False
     return bool(_NOTE_LIST_QUERY_RE.search(user_text.strip()))
 
 
 def is_reminder_list_query(user_text: str) -> bool:
-    if extract_explicit_reminder_add(user_text):
+    if extract_explicit_reminder_add(user_text) or _OPINION_QUERY_RE.search(user_text):
         return False
     return bool(_REMINDER_LIST_QUERY_RE.search(user_text.strip()))
 
@@ -176,10 +182,11 @@ def detect_needed_tools(user_text: str) -> list[str]:
     ):
         needed.append("quick_calc")
 
-    if any(k in low for k in ("catat", "catatan", "to-do", "todo", "daftar belanja", "list tugas")):
+    is_opinion = bool(_OPINION_QUERY_RE.search(low))
+    if not is_opinion and any(k in low for k in ("catat", "catatan", "to-do", "todo", "daftar belanja", "list tugas")):
         needed.append("note_list")
 
-    if any(k in low for k in ("ingatkan", "pengingat", "reminder", "jadwal", "agenda")):
+    if not is_opinion and any(k in low for k in ("ingatkan", "pengingat", "reminder", "jadwal", "agenda")):
         needed.append("reminder")
 
     if any(k in low for k in ("ingat gak", "pernah cerita", "cari memori", "arsip", "dulu aku", "ingat bahwa", "inget ya", "tolong ingat", "simpan memori", "simpan tentang saya", "catat tentang saya")):
