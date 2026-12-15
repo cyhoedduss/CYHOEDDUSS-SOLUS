@@ -850,19 +850,23 @@ def _make_handler(app: SolusWebApp) -> type[BaseHTTPRequestHandler]:
                             emit({"delta": first.content})
                             last_tps = first.tokens_per_second
 
-                    if not reply_parts:
-                        for chunk in app.client.stream_chat(messages, mode="chat"):
-                            if chunk.delta:
-                                reply_parts.append(chunk.delta)
-                                emit({"delta": chunk.delta})
-                            if chunk.tokens_per_second is not None:
-                                last_tps = chunk.tokens_per_second
-                                emit({"tps": last_tps})
-
-                    if pre_execs:
+                    if pre_execs and not needed_tools:
                         notices = "\n".join(f"✓ {ex.result}" for ex in pre_execs)
-                        reply_parts.append("\n" + notices)
-                        emit({"delta": "\n" + notices})
+                        reply_parts.append(notices)
+                        emit({"delta": notices})
+                    else:
+                        if not reply_parts:
+                            for chunk in app.client.stream_chat(messages, mode="chat"):
+                                if chunk.delta:
+                                    reply_parts.append(chunk.delta)
+                                    emit({"delta": chunk.delta})
+                                if chunk.tokens_per_second is not None:
+                                    last_tps = chunk.tokens_per_second
+                                    emit({"tps": last_tps})
+                        if pre_execs:
+                            notices = "\n".join(f"✓ {ex.result}" for ex in pre_execs)
+                            reply_parts.append("\n" + notices)
+                            emit({"delta": "\n" + notices})
                     assistant_text = "".join(reply_parts)
                     app.store.append_message(sid, "user", user_text)
                     app.store.append_message(sid, "assistant", assistant_text)
