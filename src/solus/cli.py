@@ -11,6 +11,7 @@ from solus import __version__
 from solus.config import MODEL_CATALOG, SolusConfig, find_catalog_model
 from solus.memory import MemoryStore
 from solus.runtime import LlamaServerError, LlamaServerManager, LocalLLMClient
+from solus.runtime.network import get_tailscale_ip, has_tailscale, tailscale_down, tailscale_up
 import hashlib
 from solus.session import ContextBuilder, SessionCompass, update_compass_and_memories
 from solus.session.compass import extract_auto_memory_fact
@@ -179,7 +180,13 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"CYHOEDDUSS-SOLUS v{__version__}")
     remote_cfg = config.load_remote_config()
-    is_client_mode = (not args.cli) and (args.client or remote_cfg.get("mode") == "client")
+    remote_mode = str(remote_cfg.get("mode") or "local")
+    is_client_mode = (not args.cli) and (args.client or remote_mode == "client")
+    if has_tailscale():
+        if remote_mode in {"server", "client"} and remote_cfg.get("use_tailscale", True):
+            tailscale_up()
+        elif get_tailscale_ip():
+            tailscale_down()
     active_name = config.default_model
     if is_client_mode:
         print("[SOLUS] Mode Client aktif — model lokal tidak dijalankan (hemat RAM).")
@@ -201,6 +208,8 @@ def main(argv: list[str] | None = None) -> int:
                 auto_open=not args.no_browser,
             )
         finally:
+            if has_tailscale() and get_tailscale_ip():
+                tailscale_down()
             app.remote_http.close()
             client.close()
             manager.close()

@@ -115,6 +115,11 @@ def tailscale_up() -> tuple[bool, str]:
     Path(_TS_SOCK).parent.mkdir(parents=True, exist_ok=True)
 
     rc_pg = subprocess.run(["pgrep", "-x", "tailscaled"], capture_output=True).returncode
+    if rc_pg == 0 and not is_tailscale_proxy_ready():
+        _run_ts(["down"], timeout=5.0)
+        subprocess.run(["pkill", "-x", "tailscaled"], capture_output=True)
+        time.sleep(0.5)
+        rc_pg = 1
     if rc_pg != 0:
         subprocess.Popen(
             [
