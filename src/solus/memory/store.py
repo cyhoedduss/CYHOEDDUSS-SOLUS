@@ -7,6 +7,7 @@ import os
 import re
 import sqlite3
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,36 @@ from cryptography.fernet import Fernet, InvalidToken
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+_NEGATION_WORDS = frozenset({"tidak", "tak", "nggak", "ngga", "gak", "bukan", "jangan", "anti"})
+_PRONOUN_MAP = {"aku": "saya", "gue": "saya", "gw": "saya"}
+
+
+def _normalize_memory_text(text: str) -> str:
+    cleaned = re.sub(r"[^\w\s]", " ", text.lower())
+    tokens = [_PRONOUN_MAP.get(t, t) for t in cleaned.split()]
+    return " ".join(tokens)
+
+
+def _are_memories_similar(a: str, b: str) -> bool:
+    na = _normalize_memory_text(a)
+    nb = _normalize_memory_text(b)
+    if not na or not nb:
+        return False
+    if na == nb:
+        return True
+    ta = na.split()
+    tb = nb.split()
+    if (set(ta) & _NEGATION_WORDS) != (set(tb) & _NEGATION_WORDS):
+        return False
+    if SequenceMatcher(None, na, nb).ratio() >= 0.85:
+        return True
+    sa, sb = set(ta), set(tb)
+    if len(sa) >= 3 and len(sb) >= 3:
+        if (len(sa & sb) / len(sa | sb)) >= 0.82:
+            return True
+    return False
 
 
 def _sanitize_fts_query(text: str) -> str:
@@ -172,6 +203,7 @@ class MemoryStore:
                 );
                 """
             )
+        self.deduplicate_memories()
 
     def upsert_memory(
         self,
@@ -182,19 +214,73 @@ class MemoryStore:
     ) -> None:
         now = _utc_now_iso()
         clean_key = key.strip().lower().replace(" ", "_")
+        clean_cat = category.strip() or "general"
+        clean_content = content.strip()
+        if not clean_content:
+            return
+
         with self._conn:
+            by_key = self._conn.execute(
+                "SELECT id FROM owner_memories WHERE key = ?",
+                (clean_key,),
+            ).fetchone()
+            if by_key is not None:
+                self._conn.execute(
+                    """
+                    UPDATE owner_memories
+                    SET category = ?, content = ?, importance = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (clean_cat, clean_content, importance, now, by_key["id"]),
+                )
+                return
+
+            existing_rows = self._conn.execute(
+                "SELECT id, category, content, importance FROM owner_memories ORDER BY importance DESC, updated_at DESC, id ASC"
+            ).fetchall()
+            for row in existing_rows:
+                if _are_memories_similar(row["content"], clean_content):
+                    merged_cat = clean_cat if row["category"] == "general" and clean_cat != "general" else row["category"]
+                    merged_content = clean_content if len(clean_content) > len(row["content"]) else row["content"]
+                    merged_imp = max(int(row["importance"]), importance)
+                    self._conn.execute(
+                        """
+                        UPDATE owner_memories
+                        SET category = ?, content = ?, importance = ?, updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (merged_cat, merged_content, merged_imp, now, row["id"]),
+                    )
+                    return
+
             self._conn.execute(
                 """
                 INSERT INTO owner_memories (category, key, content, importance, updated_at)
                 VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(key) DO UPDATE SET
-                    category = excluded.category,
-                    content = excluded.content,
-                    importance = excluded.importance,
-                    updated_at = excluded.updated_at
                 """,
-                (category.strip(), clean_key, content.strip(), importance, now),
+                (clean_cat, clean_key, clean_content, importance, now),
             )
+
+    def deduplicate_memories(self) -> int:
+        """Remove exact and near-duplicate owner memories, keeping the highest-priority entry."""
+        rows = self._conn.execute(
+            "SELECT id, content FROM owner_memories ORDER BY importance DESC, updated_at DESC, id ASC"
+        ).fetchall()
+        kept_contents: list[str] = []
+        to_delete: list[int] = []
+        for row in rows:
+            if any(_are_memories_similar(row["content"], k) for k in kept_contents):
+                to_delete.append(int(row["id"]))
+            else:
+                kept_contents.append(row["content"])
+        if to_delete:
+            placeholders = ",".join("?" for _ in to_delete)
+            with self._conn:
+                self._conn.execute(
+                    f"DELETE FROM owner_memories WHERE id IN ({placeholders})",
+                    to_delete,
+                )
+        return len(to_delete)
 
     def list_memories(self, category: str | None = None, limit: int = 20) -> list[MemoryItem]:
         if category:

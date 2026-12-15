@@ -77,6 +77,7 @@ HTML_PAGE = r"""<!doctype html>
       overflow-x: auto; scrollbar-width: none; white-space: nowrap;
     }
     .header-sub::-webkit-scrollbar { display: none; }
+    .mem-badge { display:inline-block; font-size:10.5px; padding:1px 6px; border-radius:999px; background:rgba(212,163,89,0.16); color:var(--gold-bright); border:1px solid rgba(212,163,89,0.35); margin-right:6px; vertical-align:middle; }
     .pill {
       display: inline-flex; align-items: center; gap: 5px;
       padding: 2px 8px; border-radius: 999px;
@@ -429,11 +430,22 @@ async function switchTab(tab, btn) {
     sb.onclick = async () => { const c = mi.value.trim(); if (!c) return; await fetch('/api/memories',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({category:cs.value,content:c})}); switchTab('memories',btn); };
     ab.appendChild(cs); ab.appendChild(mi); ab.appendChild(sb); body.appendChild(ab);
     const r = await fetch('/api/memories'); const d = await r.json();
-    const h = document.createElement('strong'); h.textContent = 'Memori Pemilik'; body.appendChild(h);
+    const hdr = document.createElement('div'); hdr.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;';
+    const h = document.createElement('strong'); h.textContent = 'Memori Pemilik (' + d.memories.length + ')'; hdr.appendChild(h);
+    const dedupBtn = document.createElement('button'); dedupBtn.textContent = 'Rapikan'; dedupBtn.title = 'Hapus memori duplikat'; dedupBtn.style.cssText = 'padding:3px 8px;font-size:11.5px;';
+    dedupBtn.onclick = async () => {
+      const res = await fetch('/api/memories/dedup', {method:'POST'});
+      const info = await res.json();
+      showToast(info.removed > 0 ? info.removed + ' duplikat dirapikan' : 'Memori sudah rapi');
+      switchTab('memories', btn);
+    };
+    hdr.appendChild(dedupBtn); body.appendChild(hdr);
     if (!d.memories.length) body.innerHTML += '<div class="item-card">Belum ada memori tersimpan</div>';
     d.memories.forEach(m => {
       const el = document.createElement('div'); el.className = 'item-card';
-      const t = document.createElement('span'); t.style.flex = '1'; t.textContent = '[' + m.category + '] ' + m.content;
+      const t = document.createElement('span'); t.style.flex = '1';
+      const bg = document.createElement('span'); bg.className = 'mem-badge'; bg.textContent = m.category;
+      t.appendChild(bg); t.appendChild(document.createTextNode(m.content));
       const dl = document.createElement('button'); dl.textContent = '🗑'; dl.title = 'Hapus memori';
       dl.onclick = async () => { if (!confirm('Hapus memori ini?')) return; await fetch('/api/memories/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:m.id})}); switchTab('memories',btn); };
       el.appendChild(t); el.appendChild(dl); body.appendChild(el);
@@ -659,7 +671,7 @@ def _make_handler(app: SolusWebApp) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/memories":
-                self._send_json({"memories": [asdict(m) for m in app.store.list_memories()]})
+                self._send_json({"memories": [asdict(m) for m in app.store.list_memories(limit=100)]})
                 return
 
             if path == "/api/models":
@@ -710,6 +722,9 @@ def _make_handler(app: SolusWebApp) -> type[BaseHTTPRequestHandler]:
                 try: mid = int(body.get("id"))
                 except (TypeError, ValueError): self._send_json({"error": "ID tidak valid"}, status=HTTPStatus.BAD_REQUEST); return
                 self._send_json({"ok": app.store.delete_memory(mid)}); return
+            if path == "/api/memories/dedup":
+                removed = app.store.deduplicate_memories()
+                self._send_json({"ok": True, "removed": removed}); return
             if path == "/api/daily/notes":
                 body = self._read_json(); c = str(body.get("content") or "").strip()
                 if not c: self._send_json({"error": "Catatan kosong"}, status=HTTPStatus.BAD_REQUEST); return

@@ -48,6 +48,40 @@ class TestMemoryStore(unittest.TestCase):
             store.close()
 
 
+    def test_memory_deduplication_and_negation_safety(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "solus.db"
+            store = MemoryStore(db_path)
+
+            store.upsert_memory("k1", "saya suka kopi tanpa gula", category="personal", importance=2)
+            store.upsert_memory("k2", "Saya sukai kopi tanpa gula.", category="personal", importance=2)
+            store.upsert_memory("k3", "saya suka hewan kucing", category="personal", importance=2)
+            store.upsert_memory("k4", "saya suka hewan kucing", category="preference", importance=2)
+            store.upsert_memory("k5", "saya tidak suka anjing", category="personal", importance=2)
+            store.upsert_memory("k6", "saya suka anjing", category="personal", importance=2)
+
+            mems = store.list_memories(limit=50)
+            self.assertEqual(len(mems), 4)
+            store.close()
+
+            # Simulate legacy duplicate rows already in DB, verify auto-cleanup on init
+            raw = sqlite3.connect(str(db_path))
+            raw.execute(
+                "INSERT INTO owner_memories (category, key, content, importance, updated_at) VALUES (?, ?, ?, ?, ?)",
+                ("personal", "legacy_dup_1", "saya tidak suka anjing", 1, "2026-12-01T00:00:00+00:00"),
+            )
+            raw.execute(
+                "INSERT INTO owner_memories (category, key, content, importance, updated_at) VALUES (?, ?, ?, ?, ?)",
+                ("preference", "legacy_dup_2", "aku suka kopi tanpa gula", 1, "2026-12-01T00:00:00+00:00"),
+            )
+            raw.commit()
+            raw.close()
+
+            reopened = MemoryStore(db_path)
+            self.assertEqual(len(reopened.list_memories(limit=50)), 4)
+            reopened.close()
+
+
 class TestContextBuilderAndCompass(unittest.TestCase):
     def test_three_layer_prompt_assembly_and_window(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

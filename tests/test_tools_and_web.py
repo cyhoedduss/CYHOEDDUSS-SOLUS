@@ -133,6 +133,9 @@ class TestWebServer(unittest.TestCase):
                     self.assertTrue(web_http.post(f"{base}/api/daily/notes/done", json={"id": n_add["id"]}).json()["ok"])
                     self.assertTrue(web_http.post(f"{base}/api/daily/reminders/done", json={"id": r_add["id"]}).json()["ok"])
                     self.assertTrue(web_http.post(f"{base}/api/memories", json={"category": "preference", "content": "Suka kerja malam"}).json()["ok"])
+                    self.assertTrue(web_http.post(f"{base}/api/memories", json={"category": "personal", "content": "suka kerja malam."}).json()["ok"])
+                    dedup_res = web_http.post(f"{base}/api/memories/dedup").json()
+                    self.assertTrue(dedup_res["ok"])
                     mems = web_http.get(f"{base}/api/memories").json()["memories"]
                     self.assertEqual(len(mems), 1)
                     self.assertTrue(web_http.post(f"{base}/api/memories/delete", json={"id": mems[0]["id"]}).json()["ok"])

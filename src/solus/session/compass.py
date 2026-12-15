@@ -151,7 +151,7 @@ def update_compass_and_memories(
         "dari giliran obrolan terakhir. Balas HANYA JSON valid dengan format:\n"
         '{"topic":"...","agreed_points":["..."],"open_thread":"...",'
         '"new_memory":{"key":"...","category":"personal|work|preference","content":"..."}}\n'
-        "Isi new_memory dengan null jika tidak ada fakta baru yang penting.\n\n"
+        "Isi new_memory dengan null jika tidak ada fakta jangka panjang baru tentang pemilik (jangan simpan jadwal/pengingat sementara atau fakta yang sudah diketahui).\n\n"
         f"Ringkasan sebelumnya: {json.dumps(compass.to_dict(), ensure_ascii=False)}\n"
         f"User: {user_text}\n"
         f"SOLUS: {assistant_text}"
