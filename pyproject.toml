@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cyhoedduss-solus"
+version = "0.1.0"
+description = "CYHOEDDUSS-SOLUS: Offline local-first personal AI assistant optimized for lightweight GGUF models."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "httpx>=0.23.0",
+    "cryptography>=38.0.0",
+]
+
+[project.scripts]
+solus = "solus.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

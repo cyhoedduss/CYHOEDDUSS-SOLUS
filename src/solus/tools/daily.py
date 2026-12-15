@@ -1,0 +1,194 @@
+"""4 minimalist daily tools + dynamic intent injection for Qwen3-1.7B."""
+
+from __future__ import annotations
+
+import ast
+import math
+import operator
+import re
+from dataclasses import dataclass
+
+from solus.memory.store import MemoryStore
+
+_ALLOWED_OPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod,
+    ast.Pow: operator.pow,
+}
+_ALLOWED_UNARY = {ast.UAdd: operator.pos, ast.USub: operator.neg}
+_ALLOWED_FUNCS = {
+    "abs": abs,
+    "round": round,
+    "sqrt": math.sqrt,
+    "min": min,
+    "max": max,
+}
+
+_TOOL_CALL_RE = re.compile(r"\[TOOL_CALL:\s*([a-z_]+)\s*\|\s*([^\]]+)\]", re.IGNORECASE)
+_MATH_HINT_RE = re.compile(r"\d+\s*[\+\-\*\/\%\^]\s*\d+")
+
+TOOL_DESCRIPTIONS: dict[str, str] = {
+    "note_list": "note_list | add:<teks> ATAU list ATAU done:<id>  (kelola catatan/to-do harian)",
+    "reminder": "reminder | add:<teks>|<waktu> ATAU list  (kelola pengingat/agenda)",
+    "quick_calc": "quick_calc | <ekspresi matematika>  (hitung angka eksak)",
+    "memory_recall": "memory_recall | <kata kunci>  (cari ingatan lama pemilik)",
+}
+
+
+def safe_calc(expression: str) -> str:
+    """Safely evaluate basic arithmetic expressions via AST (no eval)."""
+    cleaned = expression.strip().replace("^", "**").replace(",", "")
+    if not cleaned or len(cleaned) > 120:
+        return "Ekspresi matematika tidak valid."
+
+    def _eval(node: ast.AST) -> float | int:
+        if isinstance(node, ast.Expression):
+            return _eval(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+            return node.value
+        if isinstance(node, ast.BinOp) and type(node.op) in _ALLOWED_OPS:
+            left = _eval(node.left)
+            right = _eval(node.right)
+            if isinstance(node.op, ast.Pow) and abs(right) > 100:
+                raise ValueError("Pangkat terlalu besar")
+            return _ALLOWED_OPS[type(node.op)](left, right)
+        if isinstance(node, ast.UnaryOp) and type(node.op) in _ALLOWED_UNARY:
+            return _ALLOWED_UNARY[type(node.op)](_eval(node.operand))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            fn = _ALLOWED_FUNCS.get(node.func.id)
+            if fn is None:
+                raise ValueError("Fungsi tidak diizinkan")
+            args = [_eval(a) for a in node.args]
+            return fn(*args)
+        raise ValueError("Operasi tidak diizinkan")
+
+    try:
+        tree = ast.parse(cleaned, mode="eval")
+        result = _eval(tree)
+        if isinstance(result, float) and result.is_integer():
+            return str(int(result))
+        if isinstance(result, float):
+            return f"{result:.4f}".rstrip("0").rstrip(".")
+        return str(result)
+    except Exception as exc:
+        return f"Gagal menghitung: {exc}"
+
+
+def detect_needed_tools(user_text: str) -> list[str]:
+    """Return only relevant tool names based on lightweight intent signals."""
+    low = user_text.lower()
+    needed: list[str] = []
+
+    if _MATH_HINT_RE.search(low) or any(
+        k in low for k in ("hitung", "kalkulasi", "berapa total", "persen", "bagi ", "kali ")
+    ):
+        needed.append("quick_calc")
+
+    if any(k in low for k in ("catat", "catatan", "to-do", "todo", "daftar belanja", "list tugas")):
+        needed.append("note_list")
+
+    if any(k in low for k in ("ingatkan", "pengingat", "reminder", "jadwal", "agenda")):
+        needed.append("reminder")
+
+    if any(k in low for k in ("ingat gak", "pernah cerita", "cari memori", "arsip", "dulu aku")):
+        needed.append("memory_recall")
+
+    return needed
+
+
+def parse_tool_call(text: str) -> tuple[str, str] | None:
+    """Extract [TOOL_CALL: name | argument] if emitted by the model."""
+    match = _TOOL_CALL_RE.search(text)
+    if not match:
+        return None
+    return match.group(1).strip().lower(), match.group(2).strip()
+
+
+@dataclass(frozen=True)
+class ToolExecution:
+    tool_name: str
+    argument: str
+    result: str
+
+
+class DailyToolset:
+    """Executes the 4 minimalist daily tools against MemoryStore and safe_calc."""
+
+    def __init__(self, store: MemoryStore) -> None:
+        self.store = store
+
+    @staticmethod
+    def build_tool_prompt(tool_names: list[str]) -> str:
+        if not tool_names:
+            return ""
+        lines = [
+            "[Tool Harian Tersedia]",
+            "Jika perlu memakai tool, balas HANYA dengan satu baris format:",
+            "[TOOL_CALL: nama_tool | argumen]",
+        ]
+        for name in tool_names:
+            desc = TOOL_DESCRIPTIONS.get(name)
+            if desc:
+                lines.append(f"- {desc}")
+        return "\n".join(lines)
+
+    def execute(self, tool_name: str, argument: str) -> ToolExecution:
+        name = tool_name.strip().lower()
+        arg = argument.strip()
+
+        if name == "quick_calc":
+            return ToolExecution(name, arg, safe_calc(arg))
+
+        if name == "note_list":
+            low = arg.lower()
+            if low.startswith("add:"):
+                text = arg[4:].strip()
+                nid = self.store.add_note(text)
+                return ToolExecution(name, arg, f"Catatan #{nid} tersimpan: {text}")
+            if low.startswith("done:"):
+                try:
+                    nid = int(arg[5:].strip())
+                    ok = self.store.mark_note_done(nid)
+                    return ToolExecution(
+                        name, arg, f"Catatan #{nid} ditandai selesai." if ok else f"Catatan #{nid} tidak ditemukan."
+                    )
+                except ValueError:
+                    return ToolExecution(name, arg, "ID catatan harus berupa angka.")
+            notes = self.store.list_notes()
+            if not notes:
+                return ToolExecution(name, arg, "Belum ada catatan aktif.")
+            formatted = "; ".join(f"#{n.id} {n.content}" for n in notes)
+            return ToolExecution(name, arg, f"Catatan aktif: {formatted}")
+
+        if name == "reminder":
+            low = arg.lower()
+            if low.startswith("add:"):
+                body = arg[4:].strip()
+                if "|" in body:
+                    text, due = [p.strip() for p in body.split("|", 1)]
+                else:
+                    text, due = body, ""
+                rid = self.store.add_reminder(text, due)
+                due_info = f" ({due})" if due else ""
+                return ToolExecution(name, arg, f"Pengingat #{rid} disimpan: {text}{due_info}")
+            items = self.store.list_reminders()
+            if not items:
+                return ToolExecution(name, arg, "Belum ada pengingat aktif.")
+            formatted = "; ".join(
+                f"#{r.id} {r.content}" + (f" [{r.due_at}]" if r.due_at else "")
+                for r in items
+            )
+            return ToolExecution(name, arg, f"Pengingat aktif: {formatted}")
+
+        if name == "memory_recall":
+            hits = self.store.search_memories(arg, limit=5)
+            if not hits:
+                return ToolExecution(name, arg, "Tidak ditemukan memori terkait kata kunci tersebut.")
+            formatted = "; ".join(f"[{h.category}] {h.content}" for h in hits)
+            return ToolExecution(name, arg, f"Hasil memori: {formatted}")
+
+        return ToolExecution(name, arg, f"Tool '{name}' tidak dikenal.")

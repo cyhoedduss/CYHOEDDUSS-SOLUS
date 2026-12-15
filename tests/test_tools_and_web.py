@@ -1,0 +1,133 @@
+"""Unit tests for Stage 3 daily tools and offline Web UI server."""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+import httpx
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from solus.config import SolusConfig
+from solus.memory import MemoryStore
+from solus.runtime import LlamaServerManager, LocalLLMClient
+from solus.tools import DailyToolset, detect_needed_tools, parse_tool_call, safe_calc
+from solus.web.server import SolusWebApp, create_web_server
+
+
+class TestDailyTools(unittest.TestCase):
+    def test_safe_calc_and_security(self) -> None:
+        self.assertEqual(safe_calc("15000 * 3 + 5000"), "50000")
+        self.assertEqual(safe_calc("sqrt(144)"), "12")
+        self.assertIn("tidak diizinkan", safe_calc("__import__('os').system('ls')"))
+
+    def test_intent_detection_and_tool_execution(self) -> None:
+        self.assertEqual(detect_needed_tools("Halo, apa kabar hari ini?"), [])
+        self.assertIn("quick_calc", detect_needed_tools("Tolong hitung 25000 * 4"))
+        self.assertIn("note_list", detect_needed_tools("Tolong catat beli kopi"))
+        self.assertIn("reminder", detect_needed_tools("Ingatkan saya rapat jam 9"))
+        self.assertIn("memory_recall", detect_needed_tools("Kamu ingat gak dulu aku cerita apa?"))
+
+        parsed = parse_tool_call("[TOOL_CALL: note_list | add:Beli beras]")
+        self.assertEqual(parsed, ("note_list", "add:Beli beras"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = MemoryStore(Path(tmp) / "solus.db")
+            toolset = DailyToolset(store)
+            r1 = toolset.execute("note_list", "add:Beli kopi")
+            self.assertIn("tersimpan", r1.result)
+            r2 = toolset.execute("note_list", "list")
+            self.assertIn("Beli kopi", r2.result)
+            r3 = toolset.execute("reminder", "add:Minum vitamin|08:00")
+            self.assertIn("Minum vitamin", r3.result)
+            store.close()
+
+
+class TestWebServer(unittest.TestCase):
+    def test_web_endpoints_and_sse_chat(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = SolusConfig(home_dir=Path(tmp))
+            cfg.ensure_dirs()
+            store = MemoryStore(Path(tmp) / "solus.db")
+
+            def handler(request: httpx.Request) -> httpx.Response:
+                if request.url.path == "/health":
+                    return httpx.Response(200, json={"status": "ok"})
+                body = json.loads(request.content.decode())
+                if body.get("stream"):
+                    sse = (
+                        'data: {"choices":[{"delta":{"content":"Halo Partner!"}}]}\n'
+                        'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"timings":{"predicted_per_second":29.5}}\n'
+                        "data: [DONE]\n"
+                    ).encode()
+                    return httpx.Response(200, content=sse)
+                return httpx.Response(
+                    200,
+                    json={
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": json.dumps(
+                                        {
+                                            "topic": "Sapaan",
+                                            "agreed_points": [],
+                                            "open_thread": "",
+                                            "new_memory": None,
+                                        }
+                                    )
+                                }
+                            }
+                        ]
+                    },
+                )
+
+            http = httpx.Client(transport=httpx.MockTransport(handler))
+            mgr = LlamaServerManager(cfg, http_client=http)
+            client = LocalLLMClient(cfg, http_client=http)
+            app = SolusWebApp(config=cfg, store=store, manager=mgr, client=client)
+
+            server = create_web_server(app, host="127.0.0.1", port=0)
+            port = server.server_address[1]
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+
+            try:
+                base = f"http://127.0.0.1:{port}"
+                with httpx.Client() as web_http:
+                    home = web_http.get(f"{base}/")
+                    self.assertEqual(home.status_code, 200)
+                    self.assertIn("CYHOEDDUSS-SOLUS", home.text)
+
+                    st = web_http.get(f"{base}/api/status").json()
+                    self.assertTrue(st["healthy"])
+
+                    created = web_http.post(f"{base}/api/sessions").json()
+                    sid = created["session_id"]
+
+                    web_http.post(
+                        f"{base}/api/sessions/rename",
+                        json={"session_id": sid, "title": "Obrolan Pagi"},
+                    )
+                    sessions = web_http.get(f"{base}/api/sessions").json()["sessions"]
+                    self.assertEqual(sessions[0]["title"], "Obrolan Pagi")
+
+                    chat_res = web_http.post(
+                        f"{base}/api/chat",
+                        json={"session_id": sid, "message": "Halo SOLUS"},
+                    )
+                    self.assertEqual(chat_res.status_code, 200)
+                    self.assertIn("Halo Partner!", chat_res.text)
+            finally:
+                server.shutdown()
+                server.server_close()
+                http.close()
+                store.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

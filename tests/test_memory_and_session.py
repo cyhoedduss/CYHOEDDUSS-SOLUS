@@ -1,0 +1,129 @@
+"""Unit tests for CYHOEDDUSS-SOLUS Stage 2 memory and 3-layer session context."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import sys
+import tempfile
+import unittest
+from datetime import datetime
+from pathlib import Path
+
+import httpx
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from solus.config import SolusConfig
+from solus.memory import MemoryStore
+from solus.runtime import LocalLLMClient
+from solus.session import ContextBuilder, SessionCompass, update_compass_and_memories
+
+
+class TestMemoryStore(unittest.TestCase):
+    def test_fts5_search_and_encrypted_messages(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "solus.db"
+            store = MemoryStore(db_path)
+
+            store.upsert_memory("coffee_pref", "Partner suka kopi hitam tanpa gula", category="preference", importance=2)
+            store.upsert_memory("name", "Pemilik dipanggil Partner", category="profile", importance=3)
+
+            hits = store.search_memories("kopi tanpa gula", limit=3)
+            self.assertEqual(len(hits), 1)
+            self.assertEqual(hits[0].key, "coffee_pref")
+
+            store.append_message("s1", "user", "Rahasia jadwal besok jam 8")
+            store.append_message("s1", "assistant", "Baik, dicatat.")
+
+            raw_conn = sqlite3.connect(str(db_path))
+            raw_row = raw_conn.execute("SELECT content_enc FROM messages LIMIT 1").fetchone()
+            raw_conn.close()
+            self.assertIsNotNone(raw_row)
+            self.assertNotIn("Rahasia jadwal", raw_row[0])
+
+            recent = store.get_recent_messages("s1", limit=10)
+            self.assertEqual(len(recent), 2)
+            self.assertEqual(recent[0]["content"], "Rahasia jadwal besok jam 8")
+            store.close()
+
+
+class TestContextBuilderAndCompass(unittest.TestCase):
+    def test_three_layer_prompt_assembly_and_window(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = MemoryStore(Path(tmp) / "solus.db")
+            store.upsert_memory("owner_name", "Pemilik dipanggil Partner", category="profile", importance=3)
+            store.upsert_memory("work_stack", "Menggunakan Python di Termux Android", category="work", importance=2)
+
+            for i in range(8):
+                store.append_message("s2", "user", f"Pesan user {i}")
+                store.append_message("s2", "assistant", f"Balasan {i}")
+
+            compass = SessionCompass(
+                topic="Merancang SOLUS offline",
+                agreed_points=["Pakai Qwen3-1.7B", "Fokus obrolan lancar"],
+                open_thread="Menyiapkan memori FTS5",
+            )
+            builder = ContextBuilder(store=store, window_turns=2)
+            msgs = builder.build_messages(
+                session_id="s2",
+                user_text="Gimana cara optimasi Termux untuk Python?",
+                compass=compass,
+                now=datetime(2026, 12, 15, 13, 45),
+            )
+
+            self.assertEqual(msgs[0]["role"], "system")
+            self.assertIn("Pemilik dipanggil Partner", msgs[0]["content"])
+            self.assertEqual(len(msgs), 1 + 4 + 2)
+            self.assertEqual(msgs[1]["content"], "Pesan user 6")
+
+            dynamic_msg = msgs[-2]["content"]
+            self.assertIn("[Waktu Lokal: 2026-12-15 13:45]", dynamic_msg)
+            self.assertIn("Merancang SOLUS offline", dynamic_msg)
+            self.assertIn("Termux Android", dynamic_msg)
+            self.assertEqual(msgs[-1]["role"], "user")
+            store.close()
+
+    def test_update_compass_and_extract_memory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = MemoryStore(Path(tmp) / "solus.db")
+            store.ensure_session("s3")
+
+            payload_json = {
+                "topic": "Rencana olahraga pagi",
+                "agreed_points": ["Lari 20 menit"],
+                "open_thread": "Tentukan jam bangun",
+                "new_memory": {
+                    "key": "morning_run",
+                    "category": "personal",
+                    "content": "Partner ingin rutin lari pagi 20 menit",
+                },
+            }
+            http = httpx.Client(
+                transport=httpx.MockTransport(
+                    lambda req: httpx.Response(
+                        200,
+                        json={"choices": [{"message": {"content": json.dumps(payload_json)}}]},
+                    )
+                )
+            )
+            client = LocalLLMClient(SolusConfig(), http_client=http)
+            updated = update_compass_and_memories(
+                client=client,
+                store=store,
+                session_id="s3",
+                compass=SessionCompass(),
+                user_text="Aku mau mulai lari pagi 20 menit",
+                assistant_text="Bagus sekali, Partner! Jam berapa biasanya bangun?",
+            )
+
+            self.assertEqual(updated.topic, "Rencana olahraga pagi")
+            hits = store.search_memories("lari pagi")
+            self.assertEqual(len(hits), 1)
+            self.assertIn("20 menit", hits[0].content)
+            http.close()
+            store.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
