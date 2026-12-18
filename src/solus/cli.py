@@ -58,6 +58,16 @@ def main(argv: list[str] | None = None) -> int:
         url = f"http://{cfg.host}:{cfg.port}"
         print(f"CYHOEDDUSS-SOLUS v{__version__} berjalan di {url}")
         print(f"Engine: {app.settings.engine} | Backend: {app.settings.backend} | Home: {cfg.base_dir}")
+        if app.settings.engine == "litert":
+            def _preload_model() -> None:
+                try:
+                    st = app.engine.load()
+                    print(f"[SOLUS] Model siap otomatis: {st.model} ({st.backend})")
+                except Exception as exc:
+                    print(f"[SOLUS] Auto-load dilewati: {exc}")
+
+            import threading
+            threading.Thread(target=_preload_model, daemon=True).start()
         if not args.no_browser:
             def _open_browser() -> None:
                 import shutil, subprocess, time

@@ -181,12 +181,23 @@ function toggleSidebar(force) {
   bd.classList.toggle('show', open);
 }
 
+function syncFullscreenClass() {
+  document.body.classList.toggle('zen-fs', !!document.fullscreenElement);
+}
+
+document.addEventListener('fullscreenchange', syncFullscreenClass);
+
 function toggleFullscreen() {
-  document.body.classList.toggle('zen-fs');
   if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
-    document.documentElement.requestFullscreen().catch(() => {});
+    document.documentElement.requestFullscreen().then(syncFullscreenClass).catch(() => {
+      document.body.classList.toggle('zen-fs');
+    });
   } else if (document.fullscreenElement && document.exitFullscreen) {
-    document.exitFullscreen().catch(() => {});
+    document.exitFullscreen().then(syncFullscreenClass).catch(() => {
+      document.body.classList.remove('zen-fs');
+    });
+  } else {
+    document.body.classList.toggle('zen-fs');
   }
 }
 
@@ -596,8 +607,50 @@ async function sendOrStop() {
   const tpsPill = document.getElementById('tpsPill');
   const started = performance.now();
   let outText = '';
+  let shownLen = 0;
+  let rafId = null;
+  let streamDone = false;
   let tokenCount = 0;
   let statusTimer = null;
+  const msgBox = document.getElementById('messages');
+
+  const isNearBottom = () => (msgBox.scrollHeight - msgBox.scrollTop - msgBox.clientHeight) < 120;
+  const smartScroll = (stick) => {
+    if (stick) msgBox.scrollTop = msgBox.scrollHeight;
+  };
+  const stopSmooth = () => {
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+  };
+  const renderSmoothFrame = () => {
+    rafId = null;
+    if (!outText) return;
+    const stick = isNearBottom();
+    if (streamDone) {
+      shownLen = outText.length;
+      assistantBody.innerHTML = renderMd(outText);
+      smartScroll(stick);
+      return;
+    }
+    const remaining = outText.length - shownLen;
+    if (remaining > 0) {
+      const step = remaining > 80 ? Math.ceil(remaining / 8)
+        : remaining > 30 ? 4
+        : remaining > 12 ? 2
+        : 1;
+      shownLen = Math.min(outText.length, shownLen + step);
+      assistantBody.innerHTML = renderMd(outText.slice(0, shownLen)) + '<span class="stream-cursor"></span>';
+      smartScroll(stick);
+    }
+    if (shownLen < outText.length && !streamDone) {
+      rafId = requestAnimationFrame(renderSmoothFrame);
+    }
+  };
+  const scheduleSmooth = () => {
+    if (rafId === null) rafId = requestAnimationFrame(renderSmoothFrame);
+  };
   let toolStrip = null;
   const usedTools = new Set();
   const labelBase = modelLoaded ? 'Berpikir...' : 'Memuat model...';
@@ -675,13 +728,19 @@ async function sendOrStop() {
           }
           outText += ev.text || '';
           tokenCount += Math.max(1, (ev.text || '').split(/\s+/).filter(Boolean).length);
-          assistantBody.innerHTML = renderMd(outText);
+          scheduleSmooth();
           const secs = Math.max(0.05, (performance.now() - started) / 1000);
           tpsPill.textContent = `${(tokenCount / secs).toFixed(1)} tok/s`;
-          const box = document.getElementById('messages');
-          box.scrollTop = box.scrollHeight;
         } else if (ev.type === 'done') {
           stopThinking();
+          streamDone = true;
+          stopSmooth();
+          if (outText) {
+            const stick = isNearBottom();
+            shownLen = outText.length;
+            assistantBody.innerHTML = renderMd(outText);
+            smartScroll(stick);
+          }
           if (ev.tok_per_s) tpsPill.textContent = `${Number(ev.tok_per_s).toFixed(1)} tok/s`;
           if (ev.badge) {
             const note = document.createElement('div');
@@ -712,12 +771,16 @@ async function sendOrStop() {
       assistantBody.textContent = '(tidak ada respons)';
     }
   } catch (err) {
+    streamDone = true;
+    stopSmooth();
     if (err.name === 'AbortError') {
       assistantBody.innerHTML = renderMd(outText || '(dihentikan)');
     } else {
       assistantBody.innerHTML = `<span class="err-msg">Gagal: ${esc(err.message)}</span>`;
     }
   } finally {
+    streamDone = true;
+    stopSmooth();
     stopThinking();
     activeAbort = null;
     btn.textContent = 'Kirim';
