@@ -16,13 +16,26 @@
 
 * { box-sizing: border-box; }
 
-html, body {
+html {
   margin: 0;
   padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  position: fixed;
+  top: var(--vvt, 0px);
+  left: 0;
+  right: 0;
+  height: var(--vvh, 100dvh);
   background: var(--bg);
   color: var(--text);
   font-family: system-ui, -apple-system, Segoe UI, sans-serif;
-  height: 100dvh;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -462,3 +475,36 @@ ul { margin: 4px 0 4px 18px; padding: 0; }
 .status-msg { font-size: 11.5px; color: var(--gold-bright); }
 .err-msg { font-size: 11.5px; color: #fca5a5; }
 .empty { font-size: 12px; color: var(--muted); text-align: center; padding: 14px 6px; }
+
+.thinking-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  color: var(--muted);
+  background: linear-gradient(90deg, var(--muted) 0%, var(--gold-bright) 50%, var(--muted) 100%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: solusShimmer 2.2s ease-in-out infinite;
+}
+
+.thinking-diamond {
+  display: inline-block;
+  font-size: 11px;
+  color: var(--gold-bright);
+  -webkit-text-fill-color: var(--gold-bright);
+  animation: solusPulse 1.4s ease-in-out infinite;
+}
+
+@keyframes solusShimmer {
+  0% { background-position: 100% 0; opacity: 0.72; }
+  50% { background-position: 0% 0; opacity: 1; }
+  100% { background-position: -100% 0; opacity: 0.72; }
+}
+
+@keyframes solusPulse {
+  0%, 100% { transform: scale(0.85); opacity: 0.45; }
+  50% { transform: scale(1.18); opacity: 1; }
+}

@@ -1,6 +1,7 @@
 let currentSessionId = null;
 let currentTab = 'sessions';
 let activeAbort = null;
+let modelLoaded = false;
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({
@@ -57,6 +58,7 @@ async function refreshStatus() {
     const txt = document.getElementById('srvText');
     const eng = document.getElementById('enginePill');
     const mod = document.getElementById('modelPill');
+    modelLoaded = !!st.loaded;
     dot.classList.toggle('on', !!st.online);
     txt.textContent = st.online ? 'ONLINE' : 'OFFLINE';
     eng.textContent = `${st.engine || 'litert'}${st.backend ? ' · ' + st.backend : ''}`;
@@ -420,11 +422,26 @@ async function sendOrStop() {
   activeAbort = new AbortController();
 
   appendMessage('user', text);
-  const assistantBody = appendMessage('assistant', '...');
+  const assistantBody = appendMessage('assistant', '');
   const tpsPill = document.getElementById('tpsPill');
   const started = performance.now();
   let outText = '';
   let tokenCount = 0;
+  let statusTimer = null;
+  const labelBase = modelLoaded ? 'Berpikir...' : 'Memuat model...';
+
+  const renderThinking = () => {
+    const secs = Math.floor((performance.now() - started) / 1000);
+    assistantBody.innerHTML = `<span class="thinking-status"><span class="thinking-diamond">◆</span>${esc(labelBase)} (${secs}s)</span>`;
+  };
+  const stopThinking = () => {
+    if (statusTimer) {
+      clearInterval(statusTimer);
+      statusTimer = null;
+    }
+  };
+  renderThinking();
+  statusTimer = setInterval(renderThinking, 1000);
 
   try {
     const res = await fetch('/api/chat', {
@@ -456,6 +473,7 @@ async function sendOrStop() {
           currentSessionId = ev.session_id;
           if (ev.title) document.getElementById('compassBar').textContent = `Topik: ${ev.title}`;
         } else if (ev.type === 'delta') {
+          stopThinking();
           outText += ev.text || '';
           tokenCount += Math.max(1, (ev.text || '').split(/\s+/).filter(Boolean).length);
           assistantBody.innerHTML = renderMd(outText);
@@ -464,6 +482,7 @@ async function sendOrStop() {
           const box = document.getElementById('messages');
           box.scrollTop = box.scrollHeight;
         } else if (ev.type === 'done') {
+          stopThinking();
           if (ev.tok_per_s) tpsPill.textContent = `${Number(ev.tok_per_s).toFixed(1)} tok/s`;
           if (ev.badge) {
             const note = document.createElement('div');
@@ -472,6 +491,7 @@ async function sendOrStop() {
             assistantBody.parentElement.appendChild(note);
           }
         } else if (ev.type === 'error') {
+          stopThinking();
           assistantBody.innerHTML = `<span class="err-msg">Error: ${esc(ev.error)}</span>`;
         }
       }
@@ -486,6 +506,7 @@ async function sendOrStop() {
       assistantBody.innerHTML = `<span class="err-msg">Gagal: ${esc(err.message)}</span>`;
     }
   } finally {
+    stopThinking();
     activeAbort = null;
     btn.textContent = 'Kirim';
     refreshStatus();
@@ -504,4 +525,20 @@ async function shutdownServer() {
   await loadMessages(currentSessionId);
   await switchTab('sessions');
   setInterval(refreshStatus, 10000);
+})();
+
+(function bindVisualViewport() {
+  const vv = window.visualViewport;
+  if (!vv) return;
+  const sync = () => {
+    document.documentElement.style.setProperty('--vvh', `${Math.round(vv.height)}px`);
+    document.documentElement.style.setProperty('--vvt', `${Math.round(vv.offsetTop)}px`);
+    window.scrollTo(0, 0);
+    const box = document.getElementById('messages');
+    if (box) box.scrollTop = box.scrollHeight;
+  };
+  vv.addEventListener('resize', sync);
+  vv.addEventListener('scroll', sync);
+  window.addEventListener('resize', sync);
+  sync();
 })();
