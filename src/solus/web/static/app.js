@@ -326,7 +326,7 @@ async function renderModelsTab(body) {
       <button onclick="preloadModel()">Muat Model</button>
     </div>
     <div id="modelMsg" class="status-msg"></div>
-    <div class="hint">Direktori pindai: <code>~/SOLUS/models</code>, <code>/sdcard/Download</code></div>
+    <div class="hint">Direktori pindai: <code>/sdcard/Download/cyhoedduss-solus</code></div>
   `;
 }
 

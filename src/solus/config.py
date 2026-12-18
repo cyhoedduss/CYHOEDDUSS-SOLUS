@@ -105,18 +105,19 @@ class SolusConfig:
         self.cache_dir.mkdir(parents=True, exist_ok=True)
 
     def model_search_dirs(self) -> list[Path]:
-        candidates = [self.models_dir, *self.extra_model_dirs]
+        candidates = [*self.extra_model_dirs]
         env_dirs = os.environ.get("SOLUS_MODEL_DIRS", "").strip()
         if env_dirs:
             for raw in env_dirs.split(os.pathsep):
                 if raw.strip():
                     candidates.append(Path(raw.strip()).expanduser())
-        for std_dir in (
-            Path.home() / "storage" / "downloads",
-            Path("/sdcard/Download"),
-            Path.home() / "Downloads",
-        ):
-            candidates.append(std_dir)
+        else:
+            candidates.extend(
+                [
+                    Path("/sdcard/Download/cyhoedduss-solus"),
+                    Path.home() / "storage" / "downloads" / "cyhoedduss-solus",
+                ]
+            )
         seen: set[str] = set()
         unique: list[Path] = []
         for path in candidates:

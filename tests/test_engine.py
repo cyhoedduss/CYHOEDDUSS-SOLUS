@@ -57,8 +57,9 @@ class TestEngineAndConfig(unittest.TestCase):
             (d2 / "gemma-4-E2B-it.litertlm").write_bytes(b"123456")
             (d2 / "ignore.gguf").write_bytes(b"999")
 
-            cfg = SolusConfig(base_dir=base, extra_model_dirs=[d2])
-            found = discover_litert_models(cfg)
+            cfg = SolusConfig(base_dir=base)
+            with mock.patch.dict("os.environ", {"SOLUS_MODEL_DIRS": f"{d1}:{d2}"}):
+                found = discover_litert_models(cfg)
             self.assertEqual(len(found), 1)
             self.assertEqual(found[0]["id"], "gemma-4-E2B-it")
 
