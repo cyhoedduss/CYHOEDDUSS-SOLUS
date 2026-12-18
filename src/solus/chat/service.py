@@ -88,18 +88,20 @@ class ChatService:
         session_id: str,
         user_text: str,
         *,
+        display_text: str | None = None,
         images: list[str] | None = None,
         cancel_check: Callable[[], bool] | None = None,
     ) -> tuple[list[dict], Iterator[str]]:
         session = self.ensure_session(session_id)
         sid = session["id"]
+        saved_user_text = (display_text if display_text is not None else user_text).strip() or user_text
         if session["title"] == "Sesi Baru":
-            short_title = user_text.strip().splitlines()[0][:40]
+            short_title = saved_user_text.splitlines()[0][:40]
             if short_title:
                 self.store.rename_session(sid, short_title)
 
         messages, recalled = self.build_messages(sid, user_text)
-        self.store.add_message(sid, "user", user_text)
+        self.store.add_message(sid, "user", saved_user_text)
 
         def _gen() -> Iterator[str]:
             buf: list[str] = []

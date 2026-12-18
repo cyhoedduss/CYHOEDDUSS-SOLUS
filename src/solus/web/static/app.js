@@ -12,13 +12,121 @@ function esc(s) {
   }[c]));
 }
 
-function renderMd(raw) {
-  let text = esc(raw || '');
-  text = text.replace(/```([\s\S]*?)```/g, (_, code) => `<pre><code>${code.trim()}</code></pre>`);
-  text = text.replace(/`([^`\n]+)`/g, '<code>$1</code>');
-  text = text.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  text = text.replace(/\n/g, '<br>');
+function cleanUserHistory(raw) {
+  let text = String(raw || '');
+  const wrapperRe = /Berikut isi lengkap file "([^"]+)" yang sudah dibaca sistem:\s*\n---\n[\s\S]*?\n---\nGunakan teks di atas untuk menjawab; jangan katakan tidak bisa mengakses file lokal\.\s*/g;
+  const names = [];
+  text = text.replace(wrapperRe, (_, name) => {
+    names.push(name);
+    return '';
+  }).trim();
+  if (names.length) {
+    const prefix = names.map(n => `[Lampiran: ${n}]`).join(' ');
+    return text ? `${prefix}\n${text}` : prefix;
+  }
   return text;
+}
+
+function formatInlineMd(s) {
+  const inlineCodes = [];
+  let out = s.replace(/`([^`\n]+)`/g, (_, code) => {
+    const idx = inlineCodes.length;
+    inlineCodes.push(`<code>${code}</code>`);
+    return `\u0000IC${idx}\u0000`;
+  });
+  out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  out = out.replace(/(^|[^*\w])\*([^\n*]+)\*(?!\*)/g, '$1<em>$2</em>');
+  out = out.replace(/\[Lampiran:\s*([^\]]+)\]/g, '<span class="attach-ref">$1</span>');
+  out = out.replace(/\u0000IC(\d+)\u0000/g, (_, i) => inlineCodes[Number(i)] || '');
+  return out;
+}
+
+function renderMd(raw) {
+  const codeBlocks = [];
+  let src = String(raw || '').replace(/\r\n/g, '\n');
+  src = src.replace(/```([\s\S]*?)```/g, (_, code) => {
+    const idx = codeBlocks.length;
+    codeBlocks.push(`<pre><code>${esc(code.trim())}</code></pre>`);
+    return `\n\u0000CB${idx}\u0000\n`;
+  });
+
+  const lines = esc(src).split('\n');
+  const html = [];
+  let listType = null;
+  let quoteLines = [];
+
+  const closeList = () => {
+    if (listType) {
+      html.push(`</${listType}>`);
+      listType = null;
+    }
+  };
+  const closeQuote = () => {
+    if (quoteLines.length) {
+      html.push(`<blockquote class="md-quote">${quoteLines.join('<br>')}</blockquote>`);
+      quoteLines = [];
+    }
+  };
+
+  for (const line of lines) {
+    const cbMatch = line.trim().match(/^\u0000CB(\d+)\u0000$/);
+    if (cbMatch) {
+      closeList();
+      closeQuote();
+      html.push(codeBlocks[Number(cbMatch[1])] || '');
+      continue;
+    }
+    const qMatch = line.match(/^\s*&gt;\s?(.*)$/);
+    if (qMatch) {
+      closeList();
+      quoteLines.push(formatInlineMd(qMatch[1]));
+      continue;
+    }
+    closeQuote();
+
+    const hMatch = line.match(/^(#{1,3})\s+(.+)$/);
+    if (hMatch) {
+      closeList();
+      const lvl = hMatch[1].length;
+      const tag = lvl === 1 ? 'h3' : lvl === 2 ? 'h4' : 'h5';
+      html.push(`<${tag} class="md-h md-h${lvl}">${formatInlineMd(hMatch[2])}</${tag}>`);
+      continue;
+    }
+
+    const ulMatch = line.match(/^\s*[-*]\s+(.+)$/);
+    if (ulMatch) {
+      if (listType !== 'ul') {
+        closeList();
+        listType = 'ul';
+        html.push('<ul class="md-list">');
+      }
+      html.push(`<li>${formatInlineMd(ulMatch[1])}</li>`);
+      continue;
+    }
+
+    const olMatch = line.match(/^\s*\d+\.\s+(.+)$/);
+    if (olMatch) {
+      if (listType !== 'ol') {
+        closeList();
+        listType = 'ol';
+        html.push('<ol class="md-list">');
+      }
+      html.push(`<li>${formatInlineMd(olMatch[1])}</li>`);
+      continue;
+    }
+
+    closeList();
+    if (!line.trim()) {
+      if (html.length && !html[html.length - 1].endsWith('<br>')) {
+        html.push('<br>');
+      }
+    } else {
+      html.push(formatInlineMd(line) + '<br>');
+    }
+  }
+  closeList();
+  closeQuote();
+  return html.join('').replace(/(<br>)+$/g, '');
 }
 
 function toggleSidebar(force) {
@@ -78,7 +186,7 @@ function appendMessage(role, content, extraBadge = '') {
   div.className = `msg ${role}`;
   const body = document.createElement('div');
   body.className = 'msg-body';
-  body.innerHTML = renderMd(content);
+  body.innerHTML = renderMd(role === 'user' ? cleanUserHistory(content) : content);
   div.appendChild(body);
 
   if (extraBadge) {

@@ -307,6 +307,7 @@ def _make_handler(app: SolusApp):
                 attachments = []
             image_paths: list[str] = []
             text_blocks: list[str] = []
+            attached_names: list[str] = []
             uploads_root = app.config.uploads_dir.resolve()
             for att in attachments[:4]:
                 if not isinstance(att, dict):
@@ -325,7 +326,8 @@ def _make_handler(app: SolusApp):
                     except Exception:
                         content = ""
                     if content:
-                        fname_disp = att.get("name") or saved_name
+                        fname_disp = str(att.get("name") or saved_name)
+                        attached_names.append(fname_disp)
                         text_blocks.append(
                             f'Berikut isi lengkap file "{fname_disp}" yang sudah dibaca sistem:\n'
                             f"---\n{content}\n---\n"
@@ -337,6 +339,13 @@ def _make_handler(app: SolusApp):
                 text = f"{joined}\n\n{raw_text}" if raw_text else joined
             if not text and image_paths:
                 text = "Jelaskan isi gambar ini."
+            if attached_names:
+                prefix = " ".join(f"[Lampiran: {n}]" for n in attached_names)
+                display_text = f"{prefix}\n{raw_text}" if raw_text else prefix
+            elif not raw_text and image_paths:
+                display_text = "Jelaskan isi gambar ini."
+            else:
+                display_text = raw_text
             if not text:
                 self._send_json({"error": "Pesan kosong."}, 400)
                 return
@@ -377,7 +386,7 @@ def _make_handler(app: SolusApp):
             try:
                 if text_blocks:
                     _on_tool("file_reader", "Baca file", "done")
-                recalled, stream = app.chat.stream_turn(sid, text, images=image_paths)
+                recalled, stream = app.chat.stream_turn(sid, text, display_text=display_text, images=image_paths)
                 refreshed = app.store.get_session(sid) or session
                 _safe_sse({"type": "session", "session_id": sid, "title": refreshed["title"]})
                 for delta in stream:
