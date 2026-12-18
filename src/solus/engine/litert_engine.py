@@ -1,0 +1,299 @@
+"""Native LiteRT-LM (.litertlm) inference engine adapter (tuned for litert-lm v0.21.0)."""
+
+from __future__ import annotations
+
+import importlib
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable, Iterator
+
+from solus.config import RuntimeSettings, SolusConfig, discover_litert_models
+from solus.engine.base import BaseEngine, EngineStatus
+
+
+def _extract_text(chunk: Any) -> str:
+    """Extract text delta from litert_lm.Message, Contents, dict, or string chunks."""
+    if chunk is None:
+        return ""
+    if isinstance(chunk, str):
+        return chunk
+    if isinstance(chunk, dict):
+        content = chunk.get("content")
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            parts: list[str] = []
+            for item in content:
+                if isinstance(item, dict) and item.get("type") in (None, "text"):
+                    parts.append(str(item.get("text", "")))
+                elif isinstance(item, str):
+                    parts.append(item)
+            return "".join(parts)
+        return str(chunk.get("text", ""))
+    # Direct attribute on litert_lm.Message / Content
+    if hasattr(chunk, "text") and isinstance(getattr(chunk, "text"), str):
+        return getattr(chunk, "text")
+    for attr in ("contents", "content"):
+        val = getattr(chunk, attr, None)
+        if val is None:
+            continue
+        if isinstance(val, str):
+            return val
+        if hasattr(val, "text") and isinstance(val.text, str):
+            return val.text
+        if isinstance(val, (list, tuple)):
+            parts = [_extract_text(item) for item in val]
+            joined = "".join(p for p in parts if p)
+            if joined:
+                return joined
+        # Handle litert_lm.Contents iterable wrapper
+        try:
+            items = list(val)
+            parts = [_extract_text(item) for item in items]
+            joined = "".join(p for p in parts if p)
+            if joined:
+                return joined
+        except TypeError:
+            pass
+    # Fallback via to_dict() if available
+    to_dict = getattr(chunk, "to_dict", None)
+    if callable(to_dict):
+        try:
+            return _extract_text(to_dict())
+        except Exception:
+            pass
+    return str(chunk)
+
+
+class LiteRTEngine(BaseEngine):
+    """Runs .litertlm models directly via the litert_lm Python API (GPU-first)."""
+
+    engine_name = "litert"
+
+    def __init__(self, config: SolusConfig, settings: RuntimeSettings) -> None:
+        self.config = config
+        self.settings = settings
+        self._lock = threading.RLock()
+        self._engine: Any = None
+        self._loaded_path: str = ""
+        self._loaded_backend: str = ""
+        self._last_error: str = ""
+
+    def _import_sdk(self) -> Any:
+        try:
+            return importlib.import_module("litert_lm")
+        except ImportError as exc:
+            raise RuntimeError(
+                "Paket 'litert-lm' belum tersedia di environment Python ini. "
+                "Install di Termux dengan: pkg install python-numpy -y && python3 -m pip install litert-lm"
+            ) from exc
+
+    def _resolve_model_path(self) -> str:
+        chosen = (self.settings.model_path or "").strip()
+        if chosen and Path(chosen).exists():
+            return chosen
+        models = discover_litert_models(self.config)
+        if models:
+            return str(models[0]["path"])
+        return chosen
+
+    def _build_backend(self, sdk: Any) -> Any:
+        backend_cls = getattr(sdk, "Backend", None)
+        name = (self.settings.backend or "gpu").lower()
+        if backend_cls is not None:
+            if name == "gpu" and hasattr(backend_cls, "GPU"):
+                return backend_cls.GPU()
+            if name == "npu" and hasattr(backend_cls, "NPU"):
+                return backend_cls.NPU()
+            if hasattr(backend_cls, "CPU"):
+                return backend_cls.CPU()
+        return name
+
+    def _sdk_available(self) -> bool:
+        try:
+            importlib.import_module("litert_lm")
+            return True
+        except ImportError:
+            return False
+
+    def status(self) -> EngineStatus:
+        with self._lock:
+            model_path = self._loaded_path or self._resolve_model_path()
+            model_name = Path(model_path).stem if model_path else ""
+            loaded = self._engine is not None
+            sdk_ok = self._sdk_available()
+            detail = ""
+            if self._last_error:
+                detail = self._last_error
+            elif loaded:
+                detail = f"siap ({self._loaded_backend.upper()})"
+            elif not sdk_ok:
+                detail = "litert-lm belum terpasang"
+            elif not model_path or not Path(model_path).exists():
+                detail = "file .litertlm belum ditemukan"
+            else:
+                detail = "siap dimuat"
+            return EngineStatus(
+                online=loaded or (sdk_ok and bool(model_path) and Path(model_path).exists()),
+                engine=self.engine_name,
+                backend=self._loaded_backend or self.settings.backend,
+                model=model_name,
+                model_path=model_path,
+                detail=detail,
+                extra={
+                    "loaded": loaded,
+                    "sdk_available": sdk_ok,
+                    "cache": self.settings.cache,
+                    "max_num_tokens": self.settings.max_num_tokens,
+                    "cpu_threads": self.settings.cpu_threads,
+                },
+            )
+
+    def load(self) -> EngineStatus:
+        with self._lock:
+            model_path = self._resolve_model_path()
+            if not model_path or not Path(model_path).exists():
+                self._last_error = "File model .litertlm tidak ditemukan. Letakkan di ~/SOLUS/models atau /sdcard/Download."
+                raise FileNotFoundError(self._last_error)
+
+            backend_name = (self.settings.backend or "gpu").lower()
+            if (
+                self._engine is not None
+                and self._loaded_path == model_path
+                and self._loaded_backend == backend_name
+            ):
+                return self.status()
+
+            self.unload()
+            sdk = self._import_sdk()
+            backend_obj = self._build_backend(sdk)
+            kwargs: dict[str, Any] = {
+                "backend": backend_obj,
+                "max_num_tokens": self.settings.max_num_tokens,
+            }
+            if self.settings.cache == "disk":
+                self.config.cache_dir.mkdir(parents=True, exist_ok=True)
+                kwargs["cache_dir"] = str(self.config.cache_dir)
+
+            t0 = time.perf_counter()
+            print(
+                f"[SOLUS] Memuat {Path(model_path).name} di backend {backend_name.upper()} "
+                f"(cache={self.settings.cache}, max_ctx={self.settings.max_num_tokens})...",
+                flush=True,
+            )
+            try:
+                engine_cls = getattr(sdk, "Engine")
+                self._engine = engine_cls(model_path, **kwargs)
+                self._loaded_path = model_path
+                self._loaded_backend = backend_name
+                self._last_error = ""
+            except TypeError:
+                fallback_kwargs = {"backend": backend_obj}
+                if self.settings.cache == "disk":
+                    fallback_kwargs["cache_dir"] = str(self.config.cache_dir)
+                self._engine = getattr(sdk, "Engine")(model_path, **fallback_kwargs)
+                self._loaded_path = model_path
+                self._loaded_backend = backend_name
+                self._last_error = ""
+            except Exception as exc:
+                self._last_error = str(exc)
+                self._engine = None
+                print(f"[SOLUS] Gagal memuat model: {exc}", flush=True)
+                raise
+            print(
+                f"[SOLUS] Model siap dalam {time.perf_counter() - t0:.1f}s.",
+                flush=True,
+            )
+            return self.status()
+
+    def unload(self) -> None:
+        with self._lock:
+            if self._engine is not None:
+                close_fn = getattr(self._engine, "close", None) or getattr(self._engine, "__exit__", None)
+                if callable(close_fn):
+                    try:
+                        if close_fn.__name__ == "__exit__":
+                            close_fn(None, None, None)
+                        else:
+                            close_fn()
+                    except Exception:
+                        pass
+            self._engine = None
+            self._loaded_path = ""
+            self._loaded_backend = ""
+
+    def list_models(self) -> list[dict[str, Any]]:
+        return discover_litert_models(self.config)
+
+    def stream_chat(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        max_tokens: int = 512,
+        temperature: float = 0.7,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> Iterator[str]:
+        if not messages:
+            return
+        self.load()
+        with self._lock:
+            engine = self._engine
+
+        system_parts = [m["content"] for m in messages if m.get("role") == "system" and m.get("content")]
+        history = [
+            {"role": m["role"], "content": m["content"]}
+            for m in messages
+            if m.get("role") in ("user", "assistant") and m.get("content")
+        ]
+        if not history:
+            return
+
+        last_user = history[-1]
+        prior = history[:-1]
+
+        conv_kwargs: dict[str, Any] = {}
+        init_messages: list[dict[str, str]] = []
+        if system_parts:
+            init_messages.append({"role": "system", "content": "\n\n".join(system_parts)})
+        init_messages.extend(prior)
+        if init_messages:
+            conv_kwargs["messages"] = init_messages
+
+        try:
+            conv = engine.create_conversation(**conv_kwargs)
+        except TypeError:
+            conv = engine.create_conversation()
+
+        prompt_text = last_user["content"]
+        t0 = time.perf_counter()
+        emitted = 0
+        try:
+            if hasattr(conv, "send_message_async"):
+                try:
+                    stream = conv.send_message_async(prompt_text, max_output_tokens=max_tokens)
+                except TypeError:
+                    stream = conv.send_message_async(prompt_text)
+                for chunk in stream:
+                    if cancel_check and cancel_check():
+                        break
+                    text = _extract_text(chunk)
+                    if text:
+                        emitted += len(text)
+                        yield text
+            else:
+                if cancel_check and cancel_check():
+                    return
+                try:
+                    reply = conv.send_message(prompt_text, max_output_tokens=max_tokens)
+                except TypeError:
+                    reply = conv.send_message(prompt_text)
+                text = _extract_text(reply)
+                if text:
+                    emitted += len(text)
+                    yield text
+        except Exception as exc:
+            print(f"[SOLUS] Error saat inferensi: {exc}", flush=True)
+            raise
+        finally:
+            print(f"[SOLUS] Selesai ({emitted} karakter dalam {time.perf_counter() - t0:.1f}s).", flush=True)

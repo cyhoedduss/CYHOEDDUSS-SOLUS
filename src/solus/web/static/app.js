@@ -1,0 +1,507 @@
+let currentSessionId = null;
+let currentTab = 'sessions';
+let activeAbort = null;
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+}
+
+function renderMd(raw) {
+  let text = esc(raw || '');
+  text = text.replace(/```([\s\S]*?)```/g, (_, code) => `<pre><code>${code.trim()}</code></pre>`);
+  text = text.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+  text = text.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  text = text.replace(/\n/g, '<br>');
+  return text;
+}
+
+function toggleSidebar(force) {
+  const aside = document.getElementById('sidebar');
+  const bd = document.getElementById('backdrop');
+  const open = typeof force === 'boolean' ? force : !aside.classList.contains('open');
+  aside.classList.toggle('open', open);
+  bd.classList.toggle('show', open);
+}
+
+function toggleFullscreen() {
+  document.body.classList.toggle('zen-fs');
+  if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+    document.documentElement.requestFullscreen().catch(() => {});
+  } else if (document.fullscreenElement && document.exitFullscreen) {
+    document.exitFullscreen().catch(() => {});
+  }
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+    ...opts
+  });
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const err = await res.json();
+      detail = err.error || detail;
+    } catch (_) {}
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
+async function refreshStatus() {
+  try {
+    const st = await api('/api/status');
+    const dot = document.getElementById('srvDot');
+    const txt = document.getElementById('srvText');
+    const eng = document.getElementById('enginePill');
+    const mod = document.getElementById('modelPill');
+    dot.classList.toggle('on', !!st.online);
+    txt.textContent = st.online ? 'ONLINE' : 'OFFLINE';
+    eng.textContent = `${st.engine || 'litert'}${st.backend ? ' · ' + st.backend : ''}`;
+    mod.textContent = `model: ${st.model || '-'}`;
+  } catch (_) {
+    document.getElementById('srvDot').classList.remove('on');
+    document.getElementById('srvText').textContent = 'OFFLINE';
+  }
+}
+
+function appendMessage(role, content, extraBadge = '') {
+  const box = document.getElementById('messages');
+  const div = document.createElement('div');
+  div.className = `msg ${role}`;
+  const body = document.createElement('div');
+  body.className = 'msg-body';
+  body.innerHTML = renderMd(content);
+  div.appendChild(body);
+
+  if (extraBadge) {
+    const note = document.createElement('div');
+    note.className = 'tool-note';
+    note.innerHTML = `<span class="mem-badge">${esc(extraBadge)}</span>`;
+    div.appendChild(note);
+  }
+
+  if (role === 'assistant') {
+    const actions = document.createElement('div');
+    actions.className = 'msg-actions';
+    const btn = document.createElement('button');
+    btn.className = 'copy-btn';
+    btn.textContent = 'Salin';
+    btn.onclick = () => {
+      navigator.clipboard?.writeText(body.innerText || content || '').catch(() => {});
+      btn.textContent = 'Tersalin';
+      setTimeout(() => { btn.textContent = 'Salin'; }, 1200);
+    };
+    actions.appendChild(btn);
+    div.appendChild(actions);
+  }
+
+  box.appendChild(div);
+  box.scrollTop = box.scrollHeight;
+  return body;
+}
+
+async function loadSessions(selectFirst = false) {
+  const data = await api('/api/sessions');
+  const sessions = data.sessions || [];
+  if (selectFirst && !currentSessionId && sessions.length) {
+    currentSessionId = sessions[0].id;
+  }
+  return sessions;
+}
+
+async function loadMessages(sessionId) {
+  const box = document.getElementById('messages');
+  box.innerHTML = '';
+  if (!sessionId) {
+    document.getElementById('compassBar').textContent = 'Topik: sesi baru';
+    return;
+  }
+  const data = await api(`/api/messages?session_id=${encodeURIComponent(sessionId)}`);
+  document.getElementById('compassBar').textContent = `Topik: ${data.title || 'siap mengobrol'}`;
+  for (const m of (data.messages || [])) {
+    appendMessage(m.role, m.content);
+  }
+  if (!(data.messages || []).length) {
+    appendMessage('assistant', 'Halo Partner! SOLUS v2 siap menggunakan model `.litertlm`. Tulis pesan di bawah untuk mulai.');
+  }
+}
+
+async function switchTab(tab, btn) {
+  currentTab = tab;
+  document.querySelectorAll('.side-tabs button').forEach(b => b.classList.remove('active'));
+  if (btn) btn.classList.add('active');
+  else {
+    const match = document.querySelector(`.side-tabs button[data-tab="${tab}"]`);
+    if (match) match.classList.add('active');
+  }
+  const body = document.getElementById('sideBody');
+  body.innerHTML = '<div class="empty">Memuat...</div>';
+  try {
+    if (tab === 'sessions') await renderSessionsTab(body);
+    else if (tab === 'memories') await renderMemoriesTab(body);
+    else if (tab === 'persona') await renderPersonaTab(body);
+    else if (tab === 'models') await renderModelsTab(body);
+    else if (tab === 'network') await renderNetworkTab(body);
+  } catch (err) {
+    body.innerHTML = `<div class="err-msg">Gagal memuat: ${esc(err.message)}</div>`;
+  }
+}
+
+async function renderSessionsTab(body) {
+  const sessions = await loadSessions();
+  body.innerHTML = `<button class="primary" onclick="newSession()">+ Sesi Baru</button>`;
+  if (!sessions.length) {
+    body.innerHTML += '<div class="empty">Belum ada sesi.</div>';
+    return;
+  }
+  for (const s of sessions) {
+    const card = document.createElement('div');
+    card.className = `item-card ${s.id === currentSessionId ? 'active' : ''}`;
+    card.innerHTML = `
+      <span class="item-title" onclick="openSession('${esc(s.id)}')">${esc(s.title)}</span>
+      <button class="sm danger" onclick="removeSession('${esc(s.id)}')">Hapus</button>
+    `;
+    body.appendChild(card);
+  }
+}
+
+async function newSession() {
+  const res = await api('/api/sessions', { method: 'POST', body: JSON.stringify({ title: 'Sesi Baru' }) });
+  currentSessionId = res.session.id;
+  await loadMessages(currentSessionId);
+  await renderSessionsTab(document.getElementById('sideBody'));
+  toggleSidebar(false);
+}
+
+async function openSession(id) {
+  currentSessionId = id;
+  await loadMessages(id);
+  await renderSessionsTab(document.getElementById('sideBody'));
+  toggleSidebar(false);
+}
+
+async function removeSession(id) {
+  await api(`/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  if (currentSessionId === id) {
+    currentSessionId = null;
+    await loadSessions(true);
+    await loadMessages(currentSessionId);
+  }
+  await renderSessionsTab(document.getElementById('sideBody'));
+}
+
+async function renderMemoriesTab(body) {
+  const data = await api('/api/memories');
+  const memories = data.memories || [];
+  body.innerHTML = `
+    <div class="section-label">Tambah Memori</div>
+    <input id="memInput" type="text" placeholder="Fakta penting untuk diingat..." />
+    <div class="row-inline">
+      <input id="memTag" type="text" placeholder="Tag (mis. preferensi)" value="umum" />
+      <button class="primary" onclick="addMemory()">Simpan</button>
+    </div>
+    <div class="hint">Tip cepat di chat: <code>/ingat ...</code></div>
+    <div class="section-label">Tersimpan (${memories.length})</div>
+    <div id="memList"></div>
+  `;
+  const list = document.getElementById('memList');
+  if (!memories.length) list.innerHTML = '<div class="empty">Belum ada memori.</div>';
+  for (const m of memories) {
+    const c = document.createElement('div');
+    c.className = 'item-card';
+    c.innerHTML = `
+      <span class="item-title"><span class="mem-badge">${esc(m.tag)}</span>${esc(m.content)}</span>
+      <button class="sm danger" onclick="delMemory('${esc(m.id)}')">×</button>
+    `;
+    list.appendChild(c);
+  }
+}
+
+async function addMemory() {
+  const content = (document.getElementById('memInput').value || '').trim();
+  const tag = (document.getElementById('memTag').value || 'umum').trim();
+  if (!content) return;
+  await api('/api/memories', { method: 'POST', body: JSON.stringify({ content, tag }) });
+  await renderMemoriesTab(document.getElementById('sideBody'));
+}
+
+async function delMemory(id) {
+  await api(`/api/memories/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  await renderMemoriesTab(document.getElementById('sideBody'));
+}
+
+async function renderPersonaTab(body) {
+  const data = await api('/api/persona');
+  body.innerHTML = `
+    <div class="section-label">Persona Standar SOLUS</div>
+    <div class="hint">Instruksi ini dikirim sebagai system prompt di setiap obrolan.</div>
+    <textarea id="personaInput" class="side-textarea">${esc(data.persona || '')}</textarea>
+    <div class="row-inline">
+      <button class="primary" onclick="savePersona()">Simpan Persona</button>
+      <button onclick="resetPersona()">Reset Default</button>
+    </div>
+    <div id="personaMsg" class="status-msg"></div>
+  `;
+}
+
+async function savePersona() {
+  const text = document.getElementById('personaInput').value;
+  await api('/api/persona', { method: 'POST', body: JSON.stringify({ persona: text }) });
+  document.getElementById('personaMsg').textContent = 'Persona tersimpan.';
+}
+
+async function resetPersona() {
+  const res = await api('/api/persona', { method: 'POST', body: JSON.stringify({ reset: true }) });
+  document.getElementById('personaInput').value = res.persona || '';
+  document.getElementById('personaMsg').textContent = 'Persona dikembalikan ke default.';
+}
+
+async function renderModelsTab(body) {
+  const [mData, sData] = await Promise.all([api('/api/models'), api('/api/settings')]);
+  const models = mData.models || [];
+  const st = sData.settings || {};
+
+  let opts = `<option value="">(otomatis pilih model pertama)</option>`;
+  for (const m of models) {
+    const sel = st.model_path === m.path ? 'selected' : '';
+    const sizeLabel = m.size_gb ? ` (${m.size_gb} GB)` : '';
+    opts += `<option value="${esc(m.path)}" ${sel}>${esc(m.name)}${sizeLabel}</option>`;
+  }
+
+  body.innerHTML = `
+    <div class="section-label">Engine &amp; Backend</div>
+    <div>
+      <label class="field-label">Engine Aktif</label>
+      <select id="setEngine">
+        <option value="litert" ${st.engine === 'litert' ? 'selected' : ''}>LiteRT-LM (.litertlm lokal)</option>
+        <option value="openai" ${st.engine === 'openai' ? 'selected' : ''}>OpenAI-compatible (HTTP/LAN)</option>
+      </select>
+    </div>
+    <div>
+      <label class="field-label">Model .litertlm (${models.length} ditemukan)</label>
+      <select id="setModelPath">${opts}</select>
+    </div>
+    <div class="row-inline">
+      <div>
+        <label class="field-label">Backend</label>
+        <select id="setBackend">
+          <option value="gpu" ${st.backend === 'gpu' ? 'selected' : ''}>GPU (disarankan)</option>
+          <option value="cpu" ${st.backend === 'cpu' ? 'selected' : ''}>CPU</option>
+          <option value="npu" ${st.backend === 'npu' ? 'selected' : ''}>NPU</option>
+        </select>
+      </div>
+      <div>
+        <label class="field-label">Cache Shader</label>
+        <select id="setCache">
+          <option value="disk" ${st.cache === 'disk' ? 'selected' : ''}>Disk</option>
+          <option value="no" ${st.cache === 'no' ? 'selected' : ''}>Tanpa Cache</option>
+        </select>
+      </div>
+    </div>
+    <div class="row-inline">
+      <div>
+        <label class="field-label">Max KV Tokens</label>
+        <input id="setMaxCtx" type="number" min="512" max="131072" step="512" value="${esc(st.max_num_tokens || 4096)}" />
+      </div>
+      <div>
+        <label class="field-label">CPU Threads</label>
+        <input id="setThreads" type="number" min="1" max="16" value="${esc(st.cpu_threads || 2)}" />
+      </div>
+    </div>
+    <div class="row-inline">
+      <div>
+        <label class="field-label">Max Output</label>
+        <input id="setMaxOut" type="number" min="64" max="8192" step="64" value="${esc(st.max_tokens || 512)}" />
+      </div>
+      <div>
+        <label class="field-label">Temperature</label>
+        <input id="setTemp" type="number" min="0" max="2" step="0.05" value="${esc(st.temperature ?? 0.7)}" />
+      </div>
+    </div>
+    <div class="row-inline">
+      <button class="primary" onclick="saveSettings()">Simpan &amp; Terapkan</button>
+      <button onclick="preloadModel()">Muat Model</button>
+    </div>
+    <div id="modelMsg" class="status-msg"></div>
+    <div class="hint">Direktori pindai: <code>~/SOLUS/models</code>, <code>/sdcard/Download</code></div>
+  `;
+}
+
+async function saveSettings() {
+  const payload = {
+    engine: document.getElementById('setEngine').value,
+    model_path: document.getElementById('setModelPath').value,
+    backend: document.getElementById('setBackend').value,
+    cache: document.getElementById('setCache').value,
+    max_num_tokens: Number(document.getElementById('setMaxCtx').value || 4096),
+    cpu_threads: Number(document.getElementById('setThreads').value || 2),
+    max_tokens: Number(document.getElementById('setMaxOut').value || 512),
+    temperature: Number(document.getElementById('setTemp').value || 0.7),
+  };
+  await api('/api/settings', { method: 'POST', body: JSON.stringify(payload) });
+  document.getElementById('modelMsg').textContent = 'Pengaturan diterapkan.';
+  await refreshStatus();
+}
+
+async function preloadModel() {
+  const msg = document.getElementById('modelMsg');
+  msg.textContent = 'Memuat model (pertama kali di GPU bisa ~60 detik)...';
+  try {
+    const res = await api('/api/models/load', { method: 'POST' });
+    msg.textContent = `Model siap: ${res.status.model || '-'} (${res.status.backend || '-'})`;
+    await refreshStatus();
+  } catch (err) {
+    msg.className = 'err-msg';
+    msg.textContent = `Gagal memuat: ${err.message}`;
+  }
+}
+
+async function renderNetworkTab(body) {
+  const data = await api('/api/settings');
+  const st = data.settings || {};
+  body.innerHTML = `
+    <div class="section-label">Adapter OpenAI-Compatible</div>
+    <div class="hint">Fleksibel untuk menghubungkan SOLUS ke <code>litert-lm serve</code> (port 9379), server SOLUS lain, atau backend OpenAI-compatible di LAN.</div>
+    <div>
+      <label class="field-label">Base URL</label>
+      <input id="netBaseUrl" type="text" placeholder="http://127.0.0.1:9379" value="${esc(st.openai_base_url || '')}" />
+    </div>
+    <div>
+      <label class="field-label">Nama Model (opsional)</label>
+      <input id="netModel" type="text" placeholder="gemma-4-E2B-it" value="${esc(st.openai_model || '')}" />
+    </div>
+    <div>
+      <label class="field-label">API Key (opsional)</label>
+      <input id="netApiKey" type="password" placeholder="${st.openai_api_key_set ? '(sudah tersimpan)' : 'kosongkan jika lokal'}" />
+    </div>
+    <div class="row-inline">
+      <button class="primary" onclick="saveNetwork(true)">Pakai Remote</button>
+      <button onclick="saveNetwork(false)">Kembali ke Lokal</button>
+    </div>
+    <div id="netMsg" class="status-msg"></div>
+  `;
+}
+
+async function saveNetwork(useOpenAI) {
+  const payload = {
+    engine: useOpenAI ? 'openai' : 'litert',
+    openai_base_url: document.getElementById('netBaseUrl').value.trim(),
+    openai_model: document.getElementById('netModel').value.trim(),
+  };
+  const key = document.getElementById('netApiKey').value.trim();
+  if (key) payload.openai_api_key = key;
+  await api('/api/settings', { method: 'POST', body: JSON.stringify(payload) });
+  document.getElementById('netMsg').textContent = useOpenAI ? 'Mode OpenAI-compatible aktif.' : 'Kembali ke engine LiteRT-LM lokal.';
+  await refreshStatus();
+}
+
+function onKey(e) {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    sendOrStop();
+  }
+}
+
+async function sendOrStop() {
+  if (activeAbort) {
+    activeAbort.abort();
+    return;
+  }
+  const input = document.getElementById('input');
+  const text = (input.value || '').trim();
+  if (!text) return;
+  input.value = '';
+
+  const btn = document.getElementById('sendBtn');
+  btn.textContent = 'Stop';
+  activeAbort = new AbortController();
+
+  appendMessage('user', text);
+  const assistantBody = appendMessage('assistant', '...');
+  const tpsPill = document.getElementById('tpsPill');
+  const started = performance.now();
+  let outText = '';
+  let tokenCount = 0;
+
+  try {
+    const res = await fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: currentSessionId, message: text }),
+      signal: activeAbort.signal
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() || '';
+      for (const line of lines) {
+        if (!line.startsWith('data:')) continue;
+        const raw = line.slice(5).trim();
+        if (!raw) continue;
+        let ev;
+        try { ev = JSON.parse(raw); } catch (_) { continue; }
+        if (ev.type === 'session') {
+          currentSessionId = ev.session_id;
+          if (ev.title) document.getElementById('compassBar').textContent = `Topik: ${ev.title}`;
+        } else if (ev.type === 'delta') {
+          outText += ev.text || '';
+          tokenCount += Math.max(1, (ev.text || '').split(/\s+/).filter(Boolean).length);
+          assistantBody.innerHTML = renderMd(outText);
+          const secs = Math.max(0.05, (performance.now() - started) / 1000);
+          tpsPill.textContent = `${(tokenCount / secs).toFixed(1)} tok/s`;
+          const box = document.getElementById('messages');
+          box.scrollTop = box.scrollHeight;
+        } else if (ev.type === 'done') {
+          if (ev.tok_per_s) tpsPill.textContent = `${Number(ev.tok_per_s).toFixed(1)} tok/s`;
+          if (ev.badge) {
+            const note = document.createElement('div');
+            note.className = 'tool-note';
+            note.innerHTML = `<span class="mem-badge">${esc(ev.badge)}</span>`;
+            assistantBody.parentElement.appendChild(note);
+          }
+        } else if (ev.type === 'error') {
+          assistantBody.innerHTML = `<span class="err-msg">Error: ${esc(ev.error)}</span>`;
+        }
+      }
+    }
+    if (!outText && !assistantBody.querySelector('.err-msg')) {
+      assistantBody.textContent = '(tidak ada respons)';
+    }
+  } catch (err) {
+    if (err.name === 'AbortError') {
+      assistantBody.innerHTML = renderMd(outText || '(dihentikan)');
+    } else {
+      assistantBody.innerHTML = `<span class="err-msg">Gagal: ${esc(err.message)}</span>`;
+    }
+  } finally {
+    activeAbort = null;
+    btn.textContent = 'Kirim';
+    refreshStatus();
+  }
+}
+
+async function shutdownServer() {
+  if (!confirm('Matikan server SOLUS sekarang?')) return;
+  try { await api('/api/shutdown', { method: 'POST' }); } catch (_) {}
+  document.body.innerHTML = '<div style="padding:28px;color:#fbbf24;text-align:center;">SOLUS dimatikan. Kamu bisa menutup tab ini.</div>';
+}
+
+(async function init() {
+  await refreshStatus();
+  await loadSessions(true);
+  await loadMessages(currentSessionId);
+  await switchTab('sessions');
+  setInterval(refreshStatus, 10000);
+})();

@@ -1,0 +1,99 @@
+"""Command-line entry point for CYHOEDDUSS-SOLUS v2."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import webbrowser
+from pathlib import Path
+
+from solus import __version__
+from solus.config import SolusConfig
+from solus.web.server import SolusApp, create_server
+
+
+def _run_cli_chat(app: SolusApp) -> None:
+    session = app.chat.ensure_session(None)
+    print(f"CYHOEDDUSS-SOLUS v{__version__} (mode CLI). Ketik 'keluar' untuk berhenti.")
+    while True:
+        try:
+            text = input("\nPartner> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            break
+        if not text:
+            continue
+        if text.lower() in ("keluar", "exit", "quit"):
+            break
+        quick = app.chat.maybe_quick_action(text)
+        if quick.handled:
+            print(f"SOLUS> {quick.reply}")
+            continue
+        print("SOLUS> ", end="", flush=True)
+        _, stream = app.chat.stream_turn(session["id"], text)
+        for delta in stream:
+            print(delta, end="", flush=True)
+        print()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="CYHOEDDUSS-SOLUS v2 (LiteRT-LM)")
+    parser.add_argument("--host", default=os.environ.get("SOLUS_HOST", "127.0.0.1"))
+    parser.add_argument("--port", type=int, default=int(os.environ.get("SOLUS_PORT", "8765")))
+    parser.add_argument("--home", default=os.environ.get("SOLUS_HOME", ""))
+    parser.add_argument("--no-browser", action="store_true", help="Jangan buka browser otomatis")
+    parser.add_argument("--cli", action="store_true", help="Jalankan di mode terminal interaktif")
+    args = parser.parse_args(argv)
+
+    base_dir = Path(args.home).expanduser().resolve() if args.home else Path.cwd().resolve()
+    cfg = SolusConfig(base_dir=base_dir, host=args.host, port=args.port)
+    app = SolusApp(cfg)
+
+    try:
+        if args.cli:
+            _run_cli_chat(app)
+            return 0
+
+        server = create_server(app)
+        url = f"http://{cfg.host}:{cfg.port}"
+        print(f"CYHOEDDUSS-SOLUS v{__version__} berjalan di {url}")
+        print(f"Engine: {app.settings.engine} | Backend: {app.settings.backend} | Home: {cfg.base_dir}")
+        if not args.no_browser:
+            def _open_browser() -> None:
+                import shutil, subprocess, time
+                time.sleep(0.4)
+                if shutil.which("termux-open-url"):
+                    try:
+                        subprocess.run(["termux-open-url", url], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        return
+                    except Exception:
+                        pass
+                if shutil.which("am"):
+                    try:
+                        subprocess.run(
+                            ["am", "start", "-a", "android.intent.action.VIEW", "-d", url],
+                            check=False,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                        )
+                        return
+                    except Exception:
+                        pass
+                try:
+                    webbrowser.open(url)
+                except Exception:
+                    pass
+
+            import threading
+            threading.Thread(target=_open_browser, daemon=True).start()
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            print("\nMematikan SOLUS...")
+        return 0
+    finally:
+        app.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,20 @@
+# Data & model lokal
+data/
+models/
+*.litertlm
+*.gguf
+*.db
+*.db-shm
+*.db-wal
+
+# Python & cache
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+dist/
+build/
+
+# OS / editor
+.DS_Store
+*.swp

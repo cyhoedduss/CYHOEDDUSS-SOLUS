@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cyhoedduss-solus"
+version = "2.0.0"
+description = "CYHOEDDUSS-SOLUS — Modular offline AI assistant for Android Termux powered by LiteRT-LM (.litertlm)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+litert = ["litert-lm>=0.21.0"]
+
+[project.scripts]
+solus = "solus.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+solus = ["web/static/*"]

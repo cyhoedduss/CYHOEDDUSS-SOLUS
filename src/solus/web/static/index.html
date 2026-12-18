@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>CYHOEDDUSS-SOLUS</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header>
+    <div class="header-top">
+      <div class="brand">
+        <button class="icon-btn" onclick="toggleSidebar()" aria-label="Menu">☰</button>
+        <div class="brand-mark">C</div>
+        <span class="brand-title">CYHOEDDUSS-SOLUS</span>
+      </div>
+      <div class="header-actions">
+        <button id="fsBtn" class="icon-btn" onclick="toggleFullscreen()" title="Layar Penuh" aria-label="Fullscreen">⛶</button>
+        <button class="danger" onclick="shutdownServer()">Keluar</button>
+      </div>
+    </div>
+    <div class="header-sub">
+      <span class="pill"><span id="srvDot" class="dot"></span><span id="srvText">...</span></span>
+      <span class="pill" id="enginePill">litert · gpu</span>
+      <span class="pill" id="modelPill">model: -</span>
+      <span class="pill" id="tpsPill">0 tok/s</span>
+    </div>
+  </header>
+
+  <div id="backdrop" class="backdrop" onclick="toggleSidebar(false)"></div>
+
+  <div class="main">
+    <aside id="sidebar">
+      <div class="side-tabs">
+        <button class="active" data-tab="sessions" onclick="switchTab('sessions', this)">Sesi</button>
+        <button data-tab="memories" onclick="switchTab('memories', this)">Memori</button>
+        <button data-tab="persona" onclick="switchTab('persona', this)">Persona</button>
+        <button data-tab="models" onclick="switchTab('models', this)">Model</button>
+        <button data-tab="network" onclick="switchTab('network', this)">Jaringan</button>
+      </div>
+      <div id="sideBody" class="side-body"></div>
+    </aside>
+
+    <div class="chat-wrap">
+      <div id="compassBar" class="compass-bar">Topik: siap mengobrol</div>
+      <div id="messages" class="messages"></div>
+      <div class="composer">
+        <textarea id="input" rows="1" placeholder="Tulis pesan ke SOLUS..." onkeydown="onKey(event)"></textarea>
+        <button id="sendBtn" class="primary" onclick="sendOrStop()">Kirim</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

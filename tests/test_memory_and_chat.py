@@ -1,0 +1,71 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from solus.chat.service import ChatService
+from solus.config import DEFAULT_PERSONA_PROMPT, RuntimeSettings, SolusConfig
+from solus.engine.base import BaseEngine, EngineStatus
+from solus.memory.store import SolusStore
+
+
+class MockEngine(BaseEngine):
+    engine_name = "mock"
+
+    def status(self):
+        return EngineStatus(online=True, engine="mock", backend="test", model="mock-model")
+
+    def load(self):
+        return self.status()
+
+    def unload(self):
+        pass
+
+    def list_models(self):
+        return [{"id": "mock-model", "name": "mock-model.litertlm", "path": "", "size_gb": 2.5}]
+
+    def stream_chat(self, messages, *, max_tokens=512, temperature=0.7, cancel_check=None):
+        self.last_messages = messages
+        yield "Jawaban "
+        yield "mock."
+
+
+class TestMemoryAndChat(unittest.TestCase):
+    def test_store_crud_and_fts_recall(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SolusStore(Path(tmp) / "solus.db")
+            sess = store.create_session("Tes")
+            store.add_message(sess["id"], "user", "halo")
+            self.assertEqual(len(store.list_messages(sess["id"])), 1)
+
+            mem = store.add_memory("HP utama memakai Helio G99 dan Mali-G57", "perangkat")
+            hits = store.search_memories("Helio G99")
+            self.assertEqual(len(hits), 1)
+            self.assertEqual(hits[0]["id"], mem["id"])
+            self.assertTrue(store.delete_memory(mem["id"]))
+
+            store.close()
+
+    def test_chat_service_uses_clean_persona_and_quick_actions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = SolusConfig(base_dir=Path(tmp))
+            store = SolusStore(cfg.db_path)
+            eng = MockEngine()
+            svc = ChatService(cfg, store, eng, RuntimeSettings())
+
+            self.assertNotIn("JANGAN gunakan 'Saya'", DEFAULT_PERSONA_PROMPT)
+            qa = svc.maybe_quick_action("/ingat suka kopi hitam")
+            self.assertTrue(qa.handled)
+            self.assertEqual(len(store.list_memories()), 1)
+            self.assertFalse(svc.maybe_quick_action("/catat tes").handled)
+            self.assertFalse(svc.maybe_quick_action("/ingatkan tes").handled)
+
+            sess = store.create_session("Sesi Baru")
+            recalled, stream = svc.stream_turn(sess["id"], "apa minum kesukaan kopi?")
+            self.assertEqual("".join(stream), "Jawaban mock.")
+            self.assertEqual(len(recalled), 1)
+            self.assertIn("suka kopi hitam", eng.last_messages[0]["content"])
+            store.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
