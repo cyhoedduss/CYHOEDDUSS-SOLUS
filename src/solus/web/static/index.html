@@ -44,7 +44,10 @@
     <div class="chat-wrap">
       <div id="compassBar" class="compass-bar">Topik: siap mengobrol</div>
       <div id="messages" class="messages"></div>
+      <div id="attachStrip" class="attach-strip" style="display:none;"></div>
       <div class="composer">
+        <input id="filePicker" type="file" accept=".jpg,.jpeg,.png,.webp,.txt,.md,.json,.csv,.py,.js,.html,.css,.log" style="display:none;" onchange="onFilePicked(event)" />
+        <button id="attachBtn" class="icon-btn" onclick="document.getElementById('filePicker').click()" title="Lampirkan file/gambar" aria-label="Lampiran">📎</button>
         <textarea id="input" rows="1" placeholder="Tulis pesan ke SOLUS..." onkeydown="onKey(event)"></textarea>
         <button id="sendBtn" class="primary" onclick="sendOrStop()">Kirim</button>
       </div>

@@ -25,7 +25,7 @@ class StubEngine(BaseEngine):
     def list_models(self):
         return [{"id": "gemma-4-E2B-it", "name": "gemma-4-E2B-it.litertlm", "path": "/tmp/g.litertlm", "size_gb": 2.5}]
 
-    def stream_chat(self, messages, *, max_tokens=512, temperature=0.7, tools=None, cancel_check=None):
+    def stream_chat(self, messages, *, max_tokens=512, temperature=0.7, tools=None, images=None, cancel_check=None):
         yield "Halo "
         yield "Partner!"
 

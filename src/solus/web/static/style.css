@@ -508,3 +508,81 @@ ul { margin: 4px 0 4px 18px; padding: 0; }
   0%, 100% { transform: scale(0.85); opacity: 0.45; }
   50% { transform: scale(1.18); opacity: 1; }
 }
+
+.tool-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 6px;
+}
+
+.tool-live-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--gold-soft);
+  border: 1px solid rgba(245, 158, 11, 0.38);
+  color: var(--gold-bright);
+  animation: solusPulse 1.4s ease-in-out infinite;
+}
+
+.tool-live-chip.done {
+  animation: none;
+  opacity: 0.78;
+  background: rgba(255, 255, 255, 0.03);
+  border-color: var(--border);
+  color: var(--muted);
+}
+
+.attach-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 12px 0;
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+}
+
+.attach-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 7px;
+  border-radius: 8px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text);
+}
+
+.attach-chip img {
+  width: 24px;
+  height: 24px;
+  object-fit: cover;
+  border-radius: 4px;
+}
+
+.attach-chip button {
+  padding: 0 4px;
+  font-size: 11px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+}
+
+.msg-attach {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.msg-attach img {
+  max-width: 180px;
+  max-height: 180px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+}

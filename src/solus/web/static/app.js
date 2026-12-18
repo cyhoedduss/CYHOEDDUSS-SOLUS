@@ -2,6 +2,7 @@ let currentSessionId = null;
 let currentTab = 'sessions';
 let activeAbort = null;
 let modelLoaded = false;
+let pendingAttachments = [];
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({
@@ -414,20 +415,37 @@ async function sendOrStop() {
   }
   const input = document.getElementById('input');
   const text = (input.value || '').trim();
-  if (!text) return;
+  const atts = pendingAttachments.slice();
+  if (!text && !atts.length) return;
   input.value = '';
+  pendingAttachments = [];
+  renderAttachStrip();
 
   const btn = document.getElementById('sendBtn');
   btn.textContent = 'Stop';
   activeAbort = new AbortController();
 
-  appendMessage('user', text);
+  const userBody = appendMessage('user', text || '');
+  if (atts.length) {
+    const mediaBox = document.createElement('div');
+    mediaBox.className = 'msg-attach';
+    atts.forEach(a => {
+      if (a.kind === 'image') {
+        mediaBox.innerHTML += `<img src="${esc(a.preview_url)}" alt="${esc(a.name)}" />`;
+      } else {
+        mediaBox.innerHTML += `<span class="mem-badge">📄 ${esc(a.name)}</span>`;
+      }
+    });
+    userBody.parentElement.insertBefore(mediaBox, userBody);
+  }
   const assistantBody = appendMessage('assistant', '');
   const tpsPill = document.getElementById('tpsPill');
   const started = performance.now();
   let outText = '';
   let tokenCount = 0;
   let statusTimer = null;
+  let toolStrip = null;
+  const usedTools = new Set();
   const labelBase = modelLoaded ? 'Berpikir...' : 'Memuat model...';
 
   const renderThinking = () => {
@@ -447,7 +465,7 @@ async function sendOrStop() {
     const res = await fetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ session_id: currentSessionId, message: text }),
+      body: JSON.stringify({ session_id: currentSessionId, message: text, attachments: atts }),
       signal: activeAbort.signal
     });
     if (!res.ok) {
@@ -472,8 +490,31 @@ async function sendOrStop() {
         if (ev.type === 'session') {
           currentSessionId = ev.session_id;
           if (ev.title) document.getElementById('compassBar').textContent = `Topik: ${ev.title}`;
+        } else if (ev.type === 'tool') {
+          if (!toolStrip) {
+            toolStrip = document.createElement('div');
+            toolStrip.className = 'tool-strip';
+            assistantBody.parentElement.insertBefore(toolStrip, assistantBody);
+          }
+          const tName = ev.name || 'tool';
+          if (!usedTools.has(tName)) {
+            usedTools.add(tName);
+            const chip = document.createElement('span');
+            chip.className = 'tool-live-chip';
+            chip.dataset.tool = tName;
+            chip.innerHTML = `<span class="thinking-diamond">◆</span>${esc(ev.label || tName)}`;
+            toolStrip.appendChild(chip);
+          }
+          const box = document.getElementById('messages');
+          box.scrollTop = box.scrollHeight;
         } else if (ev.type === 'delta') {
           stopThinking();
+          if (toolStrip) {
+            toolStrip.querySelectorAll('.tool-live-chip').forEach(c => {
+              c.classList.add('done');
+              c.textContent = c.dataset.tool || c.textContent;
+            });
+          }
           outText += ev.text || '';
           tokenCount += Math.max(1, (ev.text || '').split(/\s+/).filter(Boolean).length);
           assistantBody.innerHTML = renderMd(outText);
@@ -542,3 +583,53 @@ async function shutdownServer() {
   window.addEventListener('resize', sync);
   sync();
 })();
+
+
+function renderAttachStrip() {
+  const strip = document.getElementById('attachStrip');
+  if (!strip) return;
+  if (!pendingAttachments.length) {
+    strip.style.display = 'none';
+    strip.innerHTML = '';
+    return;
+  }
+  strip.style.display = 'flex';
+  strip.innerHTML = '';
+  pendingAttachments.forEach((att, idx) => {
+    const chip = document.createElement('div');
+    chip.className = 'attach-chip';
+    if (att.kind === 'image') {
+      chip.innerHTML = `<img src="${esc(att.preview_url)}" alt="" /><span>${esc(att.name)}</span><button onclick="removeAttachment(${idx})">×</button>`;
+    } else {
+      chip.innerHTML = `<span>📄 ${esc(att.name)}</span><button onclick="removeAttachment(${idx})">×</button>`;
+    }
+    strip.appendChild(chip);
+  });
+}
+
+function removeAttachment(idx) {
+  pendingAttachments.splice(idx, 1);
+  renderAttachStrip();
+}
+
+async function onFilePicked(e) {
+  const file = e.target.files && e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = async () => {
+    try {
+      const res = await api('/api/upload', {
+        method: 'POST',
+        body: JSON.stringify({ name: file.name, data_b64: String(reader.result || '') })
+      });
+      if (res.attachment) {
+        pendingAttachments.push(res.attachment);
+        renderAttachStrip();
+      }
+    } catch (err) {
+      alert('Gagal upload: ' + err.message);
+    }
+  };
+  reader.readAsDataURL(file);
+}

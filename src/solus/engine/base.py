@@ -65,6 +65,7 @@ class BaseEngine(ABC):
         max_tokens: int = 512,
         temperature: float = 0.7,
         tools: list[Callable[..., Any]] | None = None,
+        images: list[str] | None = None,
         cancel_check: Callable[[], bool] | None = None,
     ) -> Iterator[str]:
         """Yield text delta chunks for a chat completion."""

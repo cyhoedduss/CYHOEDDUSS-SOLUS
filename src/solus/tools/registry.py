@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Callable
+from typing import Any, Callable
 
 from solus.tools.clock import get_current_time
+from solus.tools.device import device_status
+from solus.tools.memory_tools import make_memory_tools
 from solus.tools.web import fetch_url, web_search
 
 ToolFn = Callable[..., object]
@@ -20,14 +22,21 @@ def register_tool(func: ToolFn, name: str | None = None) -> ToolFn:
     return func
 
 
-def get_default_tools() -> list[ToolFn]:
-    return list(_TOOLS.values())
+def get_default_tools(store: Any = None) -> list[ToolFn]:
+    tools = list(_TOOLS.values())
+    if store is not None:
+        tools.extend(make_memory_tools(store))
+    return tools
 
 
-def available_tools() -> list[str]:
-    return sorted(_TOOLS.keys())
+def available_tools(include_memory: bool = True) -> list[str]:
+    names = list(_TOOLS.keys())
+    if include_memory:
+        names.extend(["save_memory", "search_memories"])
+    return sorted(names)
 
 
 register_tool(get_current_time)
 register_tool(web_search)
 register_tool(fetch_url)
+register_tool(device_status)

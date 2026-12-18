@@ -10,6 +10,7 @@ from typing import Any, Callable, Iterator
 
 from solus.config import RuntimeSettings, SolusConfig, discover_litert_models
 from solus.engine.base import BaseEngine, EngineStatus
+from solus.tools.events import emit_tool_event
 
 
 def _extract_text(chunk: Any) -> str:
@@ -171,7 +172,11 @@ class LiteRTEngine(BaseEngine):
             kwargs: dict[str, Any] = {
                 "backend": backend_obj,
                 "max_num_tokens": self.settings.max_num_tokens,
+                "max_num_images": 2,
             }
+            backend_cls = getattr(sdk, "Backend", None)
+            if backend_cls is not None and hasattr(backend_cls, "CPU"):
+                kwargs["vision_backend"] = backend_cls.CPU()
             if self.settings.cache == "disk":
                 self.config.cache_dir.mkdir(parents=True, exist_ok=True)
                 kwargs["cache_dir"] = str(self.config.cache_dir)
@@ -233,6 +238,7 @@ class LiteRTEngine(BaseEngine):
         max_tokens: int = 512,
         temperature: float = 0.7,
         tools: list[Callable[..., Any]] | None = None,
+        images: list[str] | None = None,
         cancel_check: Callable[[], bool] | None = None,
     ) -> Iterator[str]:
         if not messages:
@@ -264,6 +270,8 @@ class LiteRTEngine(BaseEngine):
         if tools:
             conv_kwargs["tools"] = tools
             conv_kwargs["automatic_tool_calling"] = True
+        if images:
+            conv_kwargs["visual_token_budget"] = 140
 
         try:
             conv = engine.create_conversation(**conv_kwargs)
@@ -276,14 +284,29 @@ class LiteRTEngine(BaseEngine):
                 conv = engine.create_conversation()
 
         prompt_text = last_user["content"]
+        valid_images = [img for img in (images or []) if img and Path(img).is_file()]
+        message_input: Any = prompt_text
+        if valid_images:
+            emit_tool_event("vision", "Menganalisis gambar...")
+            try:
+                sdk = self._import_sdk()
+                content_cls = getattr(sdk, "Content", None)
+                contents_cls = getattr(sdk, "Contents", None)
+                if content_cls is not None and hasattr(content_cls, "ImageFile") and hasattr(content_cls, "Text"):
+                    items = [content_cls.ImageFile(img) for img in valid_images]
+                    items.append(content_cls.Text(prompt_text))
+                    message_input = contents_cls(items) if contents_cls is not None else items
+            except Exception as exc:
+                print(f"[SOLUS] Peringatan gagal bungkus gambar: {exc}", flush=True)
+                message_input = prompt_text
         t0 = time.perf_counter()
         emitted = 0
         try:
             if hasattr(conv, "send_message_async"):
                 try:
-                    stream = conv.send_message_async(prompt_text, max_output_tokens=max_tokens)
+                    stream = conv.send_message_async(message_input, max_output_tokens=max_tokens)
                 except TypeError:
-                    stream = conv.send_message_async(prompt_text)
+                    stream = conv.send_message_async(message_input)
                 for chunk in stream:
                     if cancel_check and cancel_check():
                         break
@@ -295,9 +318,9 @@ class LiteRTEngine(BaseEngine):
                 if cancel_check and cancel_check():
                     return
                 try:
-                    reply = conv.send_message(prompt_text, max_output_tokens=max_tokens)
+                    reply = conv.send_message(message_input, max_output_tokens=max_tokens)
                 except TypeError:
-                    reply = conv.send_message(prompt_text)
+                    reply = conv.send_message(message_input)
                 text = _extract_text(reply)
                 if text:
                     emitted += len(text)

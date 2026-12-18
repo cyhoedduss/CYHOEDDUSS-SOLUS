@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from solus.tools.events import emit_tool_event
+
 _DAYS = ("Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu")
 _MONTHS = (
     "",
@@ -14,6 +16,7 @@ _MONTHS = (
 
 def get_current_time() -> str:
     """Get the user's current local date, day of week, time, and timezone."""
+    emit_tool_event("get_current_time", "Mengecek waktu lokal...")
     now = datetime.now().astimezone()
     day_name = _DAYS[now.weekday()]
     month_name = _MONTHS[now.month]

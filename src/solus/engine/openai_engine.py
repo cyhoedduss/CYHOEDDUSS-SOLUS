@@ -74,6 +74,7 @@ class OpenAIEngine(BaseEngine):
         max_tokens: int = 512,
         temperature: float = 0.7,
         tools: list[Callable[..., Any]] | None = None,
+        images: list[str] | None = None,
         cancel_check: Callable[[], bool] | None = None,
     ) -> Iterator[str]:
         url = f"{self._base_url()}/v1/chat/completions"

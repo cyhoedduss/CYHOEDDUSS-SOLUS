@@ -88,6 +88,13 @@ class SolusConfig:
         return self.data_dir / "litert_cache"
 
     @property
+    def uploads_dir(self) -> Path:
+        sdcard_root = Path("/sdcard/Download/cyhoedduss-solus")
+        if sdcard_root.exists() or Path("/sdcard/Download").exists():
+            return sdcard_root / "uploads"
+        return self.data_dir / "uploads"
+
+    @property
     def db_path(self) -> Path:
         return self.data_dir / "solus.db"
 

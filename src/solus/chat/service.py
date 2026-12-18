@@ -88,6 +88,7 @@ class ChatService:
         session_id: str,
         user_text: str,
         *,
+        images: list[str] | None = None,
         cancel_check: Callable[[], bool] | None = None,
     ) -> tuple[list[dict], Iterator[str]]:
         session = self.ensure_session(session_id)
@@ -107,7 +108,8 @@ class ChatService:
                     messages,
                     max_tokens=self.settings.max_tokens,
                     temperature=self.settings.temperature,
-                    tools=get_default_tools(),
+                    tools=get_default_tools(self.store),
+                    images=images,
                     cancel_check=cancel_check,
                 ):
                     buf.append(delta)

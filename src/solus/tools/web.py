@@ -10,6 +10,8 @@ import urllib.parse
 import urllib.request
 from html.parser import HTMLParser
 
+from solus.tools.events import emit_tool_event
+
 _UA = (
     "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
@@ -87,6 +89,7 @@ def web_search(query: str, max_results: int = 5) -> str:
     if not q:
         return "Kata kunci pencarian tidak boleh kosong."
     limit = max(1, min(8, int(max_results or 5)))
+    emit_tool_event("web_search", f'Mencari di web: "{q[:36]}"...')
     url = "https://html.duckduckgo.com/html/?" + urllib.parse.urlencode({"q": q})
     req = urllib.request.Request(url, headers={"User-Agent": _UA})
     try:
@@ -126,6 +129,7 @@ def fetch_url(url: str, max_chars: int = 3500) -> str:
     ok, reason = _is_safe_public_url(clean_url)
     if not ok:
         return f"Tidak dapat membuka URL: {reason}"
+    emit_tool_event("fetch_url", "Membaca halaman web...")
     cap = max(500, min(8000, int(max_chars or 3500)))
     req = urllib.request.Request(clean_url, headers={"User-Agent": _UA})
     try:

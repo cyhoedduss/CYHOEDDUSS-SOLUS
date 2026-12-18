@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import json
+import re
+import uuid
 import mimetypes
 import threading
 import time
@@ -17,6 +20,7 @@ from solus.config import DEFAULT_PERSONA_PROMPT, RuntimeSettings, SolusConfig
 from solus.engine.base import BaseEngine
 from solus.engine.registry import available_engines, create_engine
 from solus.memory.store import SolusStore
+from solus.tools.events import set_tool_listener
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -173,6 +177,22 @@ def _make_handler(app: SolusApp):
                     }
                 )
                 return
+            if path.startswith("/api/uploads/"):
+                fname = urllib.parse.unquote(path[len("/api/uploads/") :]).strip()
+                uploads_root = app.config.uploads_dir.resolve()
+                target = (uploads_root / Path(fname).name).resolve()
+                if not str(target).startswith(str(uploads_root)) or not target.is_file():
+                    self._send_json({"error": "File tidak ditemukan"}, 404)
+                    return
+                mime, _ = mimetypes.guess_type(str(target))
+                raw = target.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", mime or "application/octet-stream")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "private, max-age=3600")
+                self.end_headers()
+                self.wfile.write(raw)
+                return
             self._send_json({"error": "Endpoint tidak ditemukan"}, HTTPStatus.NOT_FOUND)
 
         def do_POST(self) -> None:
@@ -214,6 +234,10 @@ def _make_handler(app: SolusApp):
                     self._send_json({"error": str(exc)}, 500)
                 return
 
+            if path == "/api/upload":
+                self._handle_upload(data)
+                return
+
             if path == "/api/chat":
                 self._handle_chat_sse(data)
                 return
@@ -243,8 +267,76 @@ def _make_handler(app: SolusApp):
 
             self._send_json({"error": "Endpoint tidak ditemukan"}, 404)
 
+        def _handle_upload(self, data: dict[str, Any]) -> None:
+            orig_name = Path(str(data.get("name") or "file")).name
+            safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(orig_name).stem)[:40] or "upload"
+            ext = Path(orig_name).suffix.lower()[:12]
+            b64_raw = str(data.get("data_b64") or "")
+            if "," in b64_raw and b64_raw.startswith("data:"):
+                b64_raw = b64_raw.split(",", 1)[1]
+            try:
+                blob = base64.b64decode(b64_raw, validate=False)
+            except Exception:
+                self._send_json({"error": "Format base64 tidak valid."}, 400)
+                return
+            if not blob:
+                self._send_json({"error": "File kosong."}, 400)
+                return
+            if len(blob) > 10 * 1024 * 1024:
+                self._send_json({"error": "Ukuran file maksimal 10 MB."}, 413)
+                return
+            uploads_dir = app.config.uploads_dir
+            uploads_dir.mkdir(parents=True, exist_ok=True)
+            saved_name = f"{uuid.uuid4().hex[:8]}_{safe_stem}{ext}"
+            saved_path = uploads_dir / saved_name
+            saved_path.write_bytes(blob)
+            img_exts = {".jpg", ".jpeg", ".png", ".webp"}
+            kind = "image" if ext in img_exts else "text"
+            text_excerpt = ""
+            if kind == "text":
+                try:
+                    text_excerpt = blob.decode("utf-8", errors="replace").strip()[:3000]
+                except Exception:
+                    text_excerpt = ""
+            self._send_json({"attachment": {"id": saved_name, "name": orig_name, "saved_name": saved_name, "kind": kind, "path": str(saved_path), "size_bytes": len(blob), "preview_url": f"/api/uploads/{urllib.parse.quote(saved_name)}", "text_excerpt": text_excerpt}}, 201)
+
         def _handle_chat_sse(self, data: dict[str, Any]) -> None:
-            text = str(data.get("message") or "").strip()
+            raw_text = str(data.get("message") or "").strip()
+            attachments = data.get("attachments") or []
+            if not isinstance(attachments, list):
+                attachments = []
+            image_paths: list[str] = []
+            text_blocks: list[str] = []
+            uploads_root = app.config.uploads_dir.resolve()
+            for att in attachments[:4]:
+                if not isinstance(att, dict):
+                    continue
+                saved_name = Path(str(att.get("saved_name") or "")).name
+                if not saved_name:
+                    continue
+                fpath = (uploads_root / saved_name).resolve()
+                if not str(fpath).startswith(str(uploads_root)) or not fpath.is_file():
+                    continue
+                if att.get("kind") == "image":
+                    image_paths.append(str(fpath))
+                else:
+                    try:
+                        content = fpath.read_text(encoding="utf-8", errors="replace").strip()[:3000]
+                    except Exception:
+                        content = ""
+                    if content:
+                        fname_disp = att.get("name") or saved_name
+                        text_blocks.append(
+                            f'Berikut isi lengkap file "{fname_disp}" yang sudah dibaca sistem:\n'
+                            f"---\n{content}\n---\n"
+                            "Gunakan teks di atas untuk menjawab; jangan katakan tidak bisa mengakses file lokal."
+                        )
+            text = raw_text
+            if text_blocks:
+                joined = "\n\n".join(text_blocks)
+                text = f"{joined}\n\n{raw_text}" if raw_text else joined
+            if not text and image_paths:
+                text = "Jelaskan isi gambar ini."
             if not text:
                 self._send_json({"error": "Pesan kosong."}, 400)
                 return
@@ -269,23 +361,40 @@ def _make_handler(app: SolusApp):
 
             started = time.perf_counter()
             tokens_est = 0
+            sse_lock = threading.Lock()
+
+            def _safe_sse(event: dict[str, Any]) -> None:
+                with sse_lock:
+                    self._sse_send(event)
+
+            def _on_tool(tool_name: str, label: str) -> None:
+                try:
+                    _safe_sse({"type": "tool", "name": tool_name, "label": label})
+                except Exception:
+                    return
+
+            set_tool_listener(_on_tool)
             try:
-                recalled, stream = app.chat.stream_turn(sid, text)
+                if text_blocks:
+                    _on_tool("file_reader", "Membaca lampiran file...")
+                recalled, stream = app.chat.stream_turn(sid, text, images=image_paths)
                 refreshed = app.store.get_session(sid) or session
-                self._sse_send({"type": "session", "session_id": sid, "title": refreshed["title"]})
+                _safe_sse({"type": "session", "session_id": sid, "title": refreshed["title"]})
                 for delta in stream:
                     tokens_est += max(1, len(delta.split()))
-                    self._sse_send({"type": "delta", "text": delta})
+                    _safe_sse({"type": "delta", "text": delta})
                 elapsed = max(0.05, time.perf_counter() - started)
                 badge = f"{len(recalled)} memori dipakai" if recalled else ""
-                self._sse_send({"type": "done", "tok_per_s": round(tokens_est / elapsed, 2), "badge": badge})
+                _safe_sse({"type": "done", "tok_per_s": round(tokens_est / elapsed, 2), "badge": badge})
             except BrokenPipeError:
                 return
             except Exception as exc:
                 try:
-                    self._sse_send({"type": "error", "error": str(exc)})
+                    _safe_sse({"type": "error", "error": str(exc)})
                 except Exception:
                     return
+            finally:
+                set_tool_listener(None)
 
     return Handler
 
