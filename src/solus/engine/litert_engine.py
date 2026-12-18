@@ -232,6 +232,7 @@ class LiteRTEngine(BaseEngine):
         *,
         max_tokens: int = 512,
         temperature: float = 0.7,
+        tools: list[Callable[..., Any]] | None = None,
         cancel_check: Callable[[], bool] | None = None,
     ) -> Iterator[str]:
         if not messages:
@@ -260,10 +261,19 @@ class LiteRTEngine(BaseEngine):
         if init_messages:
             conv_kwargs["messages"] = init_messages
 
+        if tools:
+            conv_kwargs["tools"] = tools
+            conv_kwargs["automatic_tool_calling"] = True
+
         try:
             conv = engine.create_conversation(**conv_kwargs)
         except TypeError:
-            conv = engine.create_conversation()
+            conv_kwargs.pop("tools", None)
+            conv_kwargs.pop("automatic_tool_calling", None)
+            try:
+                conv = engine.create_conversation(**conv_kwargs)
+            except TypeError:
+                conv = engine.create_conversation()
 
         prompt_text = last_user["content"]
         t0 = time.perf_counter()

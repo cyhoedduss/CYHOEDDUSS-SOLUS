@@ -8,6 +8,7 @@ from typing import Callable, Iterator
 from solus.config import RuntimeSettings, SolusConfig
 from solus.engine.base import BaseEngine
 from solus.memory.store import SolusStore
+from solus.tools import get_default_tools
 
 
 @dataclass
@@ -106,6 +107,7 @@ class ChatService:
                     messages,
                     max_tokens=self.settings.max_tokens,
                     temperature=self.settings.temperature,
+                    tools=get_default_tools(),
                     cancel_check=cancel_check,
                 ):
                     buf.append(delta)
