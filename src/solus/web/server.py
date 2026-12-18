@@ -614,8 +614,80 @@ async function switchTab(tab, btn) {
     body.appendChild(hint);
   }
   if (tab === 'models') {
-    const r = await fetch('/api/models');
+    const [r, sr] = await Promise.all([fetch('/api/models'), fetch('/api/settings')]);
     const d = await r.json();
+    const sd = sr.ok ? await sr.json() : {threads: 2, threads_batch: 4, ctx_size: 4096, cpu_count: 8};
+    const perfCard = document.createElement('div');
+    perfCard.className = 'item-card';
+    perfCard.style.cssText = 'flex-direction:column;align-items:stretch;gap:6px;';
+    const pTitle = document.createElement('div');
+    pTitle.style.cssText = 'font-size:11.5px;color:var(--gold-bright);font-weight:700;';
+    pTitle.textContent = 'Performa CPU (llama-server)';
+    perfCard.appendChild(pTitle);
+
+    const mkNumRow = (labelText, val, min, max) => {
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;';
+      const lbl = document.createElement('span');
+      lbl.style.color = 'var(--muted)';
+      lbl.textContent = labelText;
+      const inp = document.createElement('input');
+      inp.type = 'number'; inp.min = min; inp.max = max; inp.value = val;
+      inp.style.cssText = 'width:68px;padding:4px 6px;border-radius:6px;border:1px solid var(--border);background:#120f0b;color:var(--text);font-size:12px;text-align:center;';
+      row.appendChild(lbl); row.appendChild(inp);
+      return {row, inp};
+    };
+    const tDec = mkNumRow('Threads Decode (-t)', sd.threads, 1, 16);
+    const tBat = mkNumRow('Threads Batch (-tb)', sd.threads_batch, 1, 16);
+    const ctxRow = document.createElement('div');
+    ctxRow.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;';
+    const ctxLbl = document.createElement('span');
+    ctxLbl.style.color = 'var(--muted)';
+    ctxLbl.textContent = 'Context Size (-c)';
+    const ctxSel = document.createElement('select');
+    ctxSel.style.cssText = 'padding:4px 6px;border-radius:6px;border:1px solid var(--border);background:#120f0b;color:var(--text);font-size:12px;';
+    [1024, 2048, 4096, 8192].forEach(sz => {
+      const o = document.createElement('option');
+      o.value = sz; o.textContent = sz;
+      if (Number(sd.ctx_size) === sz) o.selected = true;
+      ctxSel.appendChild(o);
+    });
+    ctxRow.appendChild(ctxLbl); ctxRow.appendChild(ctxSel);
+
+    const pHint = document.createElement('div');
+    pHint.style.cssText = 'font-size:10.5px;color:var(--muted);line-height:1.35;';
+    pHint.textContent = 'HP big.LITTLE (mis. Helio G99): -t 2 & -tb 4 paling cepat. Total CPU: ' + (sd.cpu_count || '-');
+
+    const pSave = document.createElement('button');
+    pSave.className = 'primary';
+    pSave.textContent = 'Simpan & Restart Model';
+    pSave.onclick = async () => {
+      pSave.disabled = true; pSave.textContent = 'Menyimpan...';
+      const res = await fetch('/api/settings', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          threads: Number(tDec.inp.value),
+          threads_batch: Number(tBat.inp.value),
+          ctx_size: Number(ctxSel.value),
+          restart: true,
+        })
+      });
+      const out = await res.json();
+      if (!out.ok) {
+        alert(out.error || 'Gagal menyimpan pengaturan');
+      } else {
+        alert('Pengaturan tersimpan (-t ' + out.threads + ', -tb ' + out.threads_batch + ', -c ' + out.ctx_size + ')' + (out.restarted ? ' & model direstart.' : '.'));
+      }
+      await refreshStatus();
+      switchTab('models', btn);
+    };
+    perfCard.appendChild(tDec.row);
+    perfCard.appendChild(tBat.row);
+    perfCard.appendChild(ctxRow);
+    perfCard.appendChild(pHint);
+    perfCard.appendChild(pSave);
+    body.appendChild(perfCard);
     const secL = document.createElement('div');
     secL.style.cssText = 'font-size:11px;color:#fbbf24;margin:4px 0 6px;font-weight:700;';
     secL.textContent = 'Model Lokal (' + d.models.length + ')';
@@ -1097,6 +1169,12 @@ def _make_handler(app: SolusWebApp) -> type[BaseHTTPRequestHandler]:
                 )
                 return
 
+            if path == "/api/settings":
+                import os as _os
+                rt = app.config.load_runtime_settings()
+                self._send_json({**rt, "cpu_count": _os.cpu_count() or 4})
+                return
+
             if path == "/api/models":
                 active_name = app.manager.active_model.name if app.manager.active_model else None
                 discovered = app.config.discover_models()
@@ -1327,6 +1405,35 @@ def _make_handler(app: SolusWebApp) -> type[BaseHTTPRequestHandler]:
                         "is_custom": app.config.persona_path.is_file(),
                     }
                 )
+                return
+
+            if path == "/api/settings":
+                body = self._read_json()
+                try:
+                    t_val = int(body["threads"]) if "threads" in body else None
+                    tb_val = int(body["threads_batch"]) if "threads_batch" in body else None
+                    c_val = int(body["ctx_size"]) if "ctx_size" in body else None
+                except (TypeError, ValueError):
+                    self._send_json({"ok": False, "error": "Nilai harus berupa angka"}, status=HTTPStatus.BAD_REQUEST)
+                    return
+                saved = app.config.save_runtime_settings(
+                    threads=t_val,
+                    threads_batch=tb_val,
+                    ctx_size=c_val,
+                )
+                restarted = False
+                if body.get("restart") and app.manager.active_model is not None:
+                    try:
+                        active_name = app.manager.active_model.name
+                        app.manager.restart(active_name)
+                        restarted = True
+                    except LlamaServerError as exc:
+                        self._send_json(
+                            {"ok": False, "error": f"Tersimpan, tapi gagal restart: {exc}", **saved},
+                            status=HTTPStatus.BAD_REQUEST,
+                        )
+                        return
+                self._send_json({"ok": True, **saved, "restarted": restarted})
                 return
 
             if path == "/api/models/use":

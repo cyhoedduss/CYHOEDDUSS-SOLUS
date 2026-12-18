@@ -180,9 +180,20 @@ def find_catalog_model(query: str) -> CatalogModel | None:
 
 
 def default_threads() -> int:
-    """Return a conservative CPU thread count suitable for mobile/Termux."""
+    """Return CPU decode thread count (-t); defaults to 2 for mobile big.LITTLE."""
+    env = os.environ.get("SOLUS_THREADS", "").strip()
+    if env.isdigit() and int(env) >= 1:
+        return int(env)
+    return 2
+
+
+def default_threads_batch() -> int:
+    """Return CPU prompt/batch thread count (-tb); defaults to 4 for mobile."""
+    env = os.environ.get("SOLUS_THREADS_BATCH", "").strip()
+    if env.isdigit() and int(env) >= 1:
+        return int(env)
     cpus = os.cpu_count() or 4
-    return max(2, min(cpus, max(2, cpus // 2 + 1)))
+    return max(2, min(cpus, 4))
 
 
 @dataclass
@@ -203,6 +214,7 @@ class SolusConfig:
     ctx_size: int = 4096
     kv_cache_type: str = "q8_0"
     threads: int = field(default_factory=default_threads)
+    threads_batch: int = field(default_factory=default_threads_batch)
     enable_thinking: bool = False
     max_tokens: int = 384
     startup_timeout_s: float = 45.0
@@ -270,6 +282,60 @@ class SolusConfig:
         if self.persona_path.is_file():
             self.persona_path.unlink()
         return DEFAULT_PERSONA_PROMPT
+
+    @property
+    def runtime_settings_path(self) -> Path:
+        assert self.data_dir is not None
+        return self.data_dir / "runtime.json"
+
+    def load_runtime_settings(self) -> dict[str, int]:
+        """Load persisted llama-server CPU/context settings with safe fallbacks."""
+        defaults: dict[str, int] = {
+            "threads": max(1, int(self.threads)),
+            "threads_batch": max(1, int(self.threads_batch)),
+            "ctx_size": max(512, int(self.ctx_size)),
+        }
+        path = self.runtime_settings_path
+        if not path.is_file():
+            return defaults
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                for key, lo, hi in (
+                    ("threads", 1, 16),
+                    ("threads_batch", 1, 16),
+                    ("ctx_size", 512, 16384),
+                ):
+                    val = data.get(key)
+                    if val is not None:
+                        defaults[key] = max(lo, min(hi, int(val)))
+        except Exception:
+            pass
+        return defaults
+
+    def save_runtime_settings(
+        self,
+        threads: int | None = None,
+        threads_batch: int | None = None,
+        ctx_size: int | None = None,
+    ) -> dict[str, int]:
+        """Persist validated llama-server CPU/context settings."""
+        current = self.load_runtime_settings()
+        if threads is not None:
+            current["threads"] = max(1, min(16, int(threads)))
+        if threads_batch is not None:
+            current["threads_batch"] = max(1, min(16, int(threads_batch)))
+        if ctx_size is not None:
+            current["ctx_size"] = max(512, min(16384, int(ctx_size)))
+        self.threads = current["threads"]
+        self.threads_batch = current["threads_batch"]
+        self.ctx_size = current["ctx_size"]
+        self.ensure_dirs()
+        self.runtime_settings_path.write_text(
+            json.dumps(current, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        return current
 
     @property
     def remote_config_path(self) -> Path:

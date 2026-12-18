@@ -41,6 +41,7 @@ class LlamaServerManager:
 
     def build_command(self, model_path: Path) -> list[str]:
         """Build the llama-server CLI command with SOLUS mobile/CPU optimizations."""
+        rt = self.config.load_runtime_settings()
         cmd = [
             self.config.llama_server_bin,
             "-m",
@@ -50,9 +51,11 @@ class LlamaServerManager:
             "--port",
             str(self.config.port),
             "-c",
-            str(self.config.ctx_size),
+            str(rt["ctx_size"]),
             "-t",
-            str(self.config.threads),
+            str(rt["threads"]),
+            "-tb",
+            str(rt["threads_batch"]),
             "--cache-type-k",
             self.config.kv_cache_type,
             "--cache-type-v",
