@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 from typing import Callable
 
-ToolListener = Callable[[str, str], None]
+ToolListener = Callable[[str, str, str], None]
 
 _local = threading.local()
 _global_lock = threading.Lock()
@@ -20,7 +20,7 @@ def set_tool_listener(listener: ToolListener | None) -> None:
         _global_listener = listener
 
 
-def emit_tool_event(tool_name: str, label: str) -> None:
+def emit_tool_event(tool_name: str, label: str, state: str = "running") -> None:
     fn = getattr(_local, "listener", None)
     if fn is None:
         with _global_lock:
@@ -28,6 +28,11 @@ def emit_tool_event(tool_name: str, label: str) -> None:
     if fn is None:
         return
     try:
-        fn(tool_name, label)
+        fn(tool_name, label, state)
+    except TypeError:
+        try:
+            fn(tool_name, label)  # type: ignore[call-arg]
+        except Exception:
+            return
     except Exception:
         return

@@ -518,6 +518,8 @@ ul { margin: 4px 0 4px 18px; padding: 0; }
 
 .tool-live-chip {
   display: inline-flex;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: 0.2px;
   align-items: center;
   gap: 5px;
   font-size: 11px;
@@ -526,15 +528,30 @@ ul { margin: 4px 0 4px 18px; padding: 0; }
   background: var(--gold-soft);
   border: 1px solid rgba(245, 158, 11, 0.38);
   color: var(--gold-bright);
-  animation: solusPulse 1.4s ease-in-out infinite;
+}
+
+.tool-gear {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  animation: solusSpin 1.8s linear infinite;
 }
 
 .tool-live-chip.done {
-  animation: none;
   opacity: 0.78;
   background: rgba(255, 255, 255, 0.03);
   border-color: var(--border);
   color: var(--muted);
+}
+
+.tool-live-chip.done .tool-gear {
+  animation: none;
+  opacity: 0.75;
+}
+
+@keyframes solusSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
 }
 
 .attach-strip {

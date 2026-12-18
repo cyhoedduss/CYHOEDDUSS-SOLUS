@@ -367,16 +367,16 @@ def _make_handler(app: SolusApp):
                 with sse_lock:
                     self._sse_send(event)
 
-            def _on_tool(tool_name: str, label: str) -> None:
+            def _on_tool(tool_name: str, label: str, state: str = "running") -> None:
                 try:
-                    _safe_sse({"type": "tool", "name": tool_name, "label": label})
+                    _safe_sse({"type": "tool", "name": tool_name, "label": label, "state": state})
                 except Exception:
                     return
 
             set_tool_listener(_on_tool)
             try:
                 if text_blocks:
-                    _on_tool("file_reader", "Membaca lampiran file...")
+                    _on_tool("file_reader", "Baca file", "done")
                 recalled, stream = app.chat.stream_turn(sid, text, images=image_paths)
                 refreshed = app.store.get_session(sid) or session
                 _safe_sse({"type": "session", "session_id": sid, "title": refreshed["title"]})

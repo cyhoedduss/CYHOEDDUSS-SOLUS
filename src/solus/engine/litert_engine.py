@@ -182,6 +182,7 @@ class LiteRTEngine(BaseEngine):
                 kwargs["cache_dir"] = str(self.config.cache_dir)
 
             t0 = time.perf_counter()
+            emit_tool_event("model_load", f"Memuat model ({backend_name.upper()})...", "running")
             print(
                 f"[SOLUS] Memuat {Path(model_path).name} di backend {backend_name.upper()} "
                 f"(cache={self.settings.cache}, max_ctx={self.settings.max_num_tokens})...",
@@ -206,6 +207,7 @@ class LiteRTEngine(BaseEngine):
                 self._engine = None
                 print(f"[SOLUS] Gagal memuat model: {exc}", flush=True)
                 raise
+            emit_tool_event("model_load", "Model siap", "done")
             print(
                 f"[SOLUS] Model siap dalam {time.perf_counter() - t0:.1f}s.",
                 flush=True,

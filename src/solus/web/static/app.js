@@ -1,3 +1,5 @@
+const GEAR_SVG = '<svg class="tool-gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
+
 let currentSessionId = null;
 let currentTab = 'sessions';
 let activeAbort = null;
@@ -497,22 +499,26 @@ async function sendOrStop() {
             assistantBody.parentElement.insertBefore(toolStrip, assistantBody);
           }
           const tName = ev.name || 'tool';
-          if (!usedTools.has(tName)) {
+          const isDone = ev.state === 'done';
+          let chip = toolStrip.querySelector(`.tool-live-chip[data-tool="${tName}"]`);
+          if (!chip) {
             usedTools.add(tName);
-            const chip = document.createElement('span');
+            chip = document.createElement('span');
             chip.className = 'tool-live-chip';
             chip.dataset.tool = tName;
-            chip.innerHTML = `<span class="thinking-diamond">◆</span>${esc(ev.label || tName)}`;
             toolStrip.appendChild(chip);
           }
+          chip.classList.toggle('done', isDone);
+          chip.innerHTML = `${GEAR_SVG}<span>${esc(tName)}</span>`;
           const box = document.getElementById('messages');
           box.scrollTop = box.scrollHeight;
         } else if (ev.type === 'delta') {
           stopThinking();
           if (toolStrip) {
-            toolStrip.querySelectorAll('.tool-live-chip').forEach(c => {
+            toolStrip.querySelectorAll('.tool-live-chip:not(.done)').forEach(c => {
               c.classList.add('done');
-              c.textContent = c.dataset.tool || c.textContent;
+              const tName = c.dataset.tool || '';
+              c.innerHTML = `${GEAR_SVG}<span>${esc(tName)}</span>`;
             });
           }
           outText += ev.text || '';
