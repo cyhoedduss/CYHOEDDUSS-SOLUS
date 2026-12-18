@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Callable
 
 from solus.tools.clock import get_current_time
+from solus.tools.web import fetch_url, web_search
 
 ToolFn = Callable[..., object]
 
@@ -28,3 +29,5 @@ def available_tools() -> list[str]:
 
 
 register_tool(get_current_time)
+register_tool(web_search)
+register_tool(fetch_url)
