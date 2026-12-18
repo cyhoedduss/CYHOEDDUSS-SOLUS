@@ -12,6 +12,43 @@ function esc(s) {
   }[c]));
 }
 
+function formatBytes(n) {
+  const num = Number(n || 0);
+  if (!num) return '';
+  if (num < 1024) return `${num} B`;
+  if (num < 1024 * 1024) return `${(num / 1024).toFixed(1)} KB`;
+  return `${(num / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function isImageOutput(name) {
+  return /\.(svg|png|jpe?g|webp)$/i.test(String(name || ''));
+}
+
+function buildFileCardEl(metaOrName) {
+  const isObj = metaOrName && typeof metaOrName === 'object';
+  const name = isObj ? String(metaOrName.saved_name || metaOrName.name || '') : String(metaOrName || '').trim();
+  const safeName = esc(name);
+  const url = (isObj && metaOrName.url) ? metaOrName.url : `/api/outputs/${encodeURIComponent(name)}`;
+  const previewUrl = (isObj && metaOrName.preview_url) ? metaOrName.preview_url : `${url}?inline=1`;
+  const sizeLabel = isObj ? formatBytes(metaOrName.size_bytes) : '';
+  const isImg = (isObj && metaOrName.kind === 'image') || isImageOutput(name);
+
+  const card = document.createElement('div');
+  card.className = 'file-card';
+  card.dataset.file = name;
+  card.innerHTML = `
+    ${isImg ? `<img class="file-card-preview" src="${esc(previewUrl)}" alt="${safeName}" loading="lazy" />` : ''}
+    <div class="file-card-row">
+      <div class="file-card-meta">
+        <span class="file-card-name">${safeName}</span>
+        ${sizeLabel ? `<span class="file-card-size">${esc(sizeLabel)}</span>` : ''}
+      </div>
+      <a class="file-card-btn" href="${esc(url)}" download="${safeName}">Unduh</a>
+    </div>
+  `;
+  return card;
+}
+
 function cleanUserHistory(raw) {
   let text = String(raw || '');
   const wrapperRe = /Berikut isi lengkap file "([^"]+)" yang sudah dibaca sistem:\s*\n---\n[\s\S]*?\n---\nGunakan teks di atas untuk menjawab; jangan katakan tidak bisa mengakses file lokal\.\s*/g;
@@ -37,6 +74,13 @@ function formatInlineMd(s) {
   out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   out = out.replace(/(^|[^*\w])\*([^\n*]+)\*(?!\*)/g, '$1<em>$2</em>');
   out = out.replace(/\[Lampiran:\s*([^\]]+)\]/g, '<span class="attach-ref">$1</span>');
+  out = out.replace(/\[File:\s*([^\]]+)\]/g, (_, rawName) => {
+    const clean = String(rawName || '').trim();
+    const dl = `/api/outputs/${encodeURIComponent(clean)}`;
+    const prev = `${dl}?inline=1`;
+    const imgHtml = isImageOutput(clean) ? `<img class="file-card-preview" src="${prev}" alt="${clean}" loading="lazy" />` : '';
+    return `<div class="file-card">${imgHtml}<div class="file-card-row"><div class="file-card-meta"><span class="file-card-name">${clean}</span></div><a class="file-card-btn" href="${dl}" download="${clean}">Unduh</a></div></div>`;
+  });
   out = out.replace(/\u0000IC(\d+)\u0000/g, (_, i) => inlineCodes[Number(i)] || '');
   return out;
 }
@@ -645,6 +689,19 @@ async function sendOrStop() {
             note.innerHTML = `<span class="mem-badge">${esc(ev.badge)}</span>`;
             assistantBody.parentElement.appendChild(note);
           }
+        } else if (ev.type === 'file' && ev.file) {
+          const parent = assistantBody.parentElement;
+          let fcWrap = parent.querySelector('.file-card-strip');
+          if (!fcWrap) {
+            fcWrap = document.createElement('div');
+            fcWrap.className = 'file-card-strip';
+            const actions = parent.querySelector('.msg-actions');
+            if (actions) parent.insertBefore(fcWrap, actions);
+            else parent.appendChild(fcWrap);
+          }
+          fcWrap.appendChild(buildFileCardEl(ev.file));
+          const box = document.getElementById('messages');
+          box.scrollTop = box.scrollHeight;
         } else if (ev.type === 'error') {
           stopThinking();
           assistantBody.innerHTML = `<span class="err-msg">Error: ${esc(ev.error)}</span>`;

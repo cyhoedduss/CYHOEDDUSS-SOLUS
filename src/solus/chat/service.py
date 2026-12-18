@@ -91,6 +91,7 @@ class ChatService:
         display_text: str | None = None,
         images: list[str] | None = None,
         cancel_check: Callable[[], bool] | None = None,
+        extra_assistant_suffix: Callable[[], str] | None = None,
     ) -> tuple[list[dict], Iterator[str]]:
         session = self.ensure_session(session_id)
         sid = session["id"]
@@ -110,7 +111,7 @@ class ChatService:
                     messages,
                     max_tokens=self.settings.max_tokens,
                     temperature=self.settings.temperature,
-                    tools=get_default_tools(self.store),
+                    tools=get_default_tools(self.store, outputs_dir=self.config.outputs_dir),
                     images=images,
                     cancel_check=cancel_check,
                 ):
@@ -118,6 +119,10 @@ class ChatService:
                     yield delta
             finally:
                 full = "".join(buf).strip()
+                if extra_assistant_suffix:
+                    suffix = (extra_assistant_suffix() or "").strip()
+                    if suffix:
+                        full = f"{full}\n\n{suffix}" if full else suffix
                 if full:
                     self.store.add_message(sid, "assistant", full)
 

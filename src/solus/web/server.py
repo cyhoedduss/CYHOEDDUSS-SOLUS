@@ -20,7 +20,7 @@ from solus.config import DEFAULT_PERSONA_PROMPT, RuntimeSettings, SolusConfig
 from solus.engine.base import BaseEngine
 from solus.engine.registry import available_engines, create_engine
 from solus.memory.store import SolusStore
-from solus.tools.events import set_tool_listener
+from solus.tools.events import set_file_listener, set_tool_listener
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -189,6 +189,29 @@ def _make_handler(app: SolusApp):
                 self.send_response(200)
                 self.send_header("Content-Type", mime or "application/octet-stream")
                 self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "private, max-age=3600")
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            if path.startswith("/api/outputs/"):
+                fname = urllib.parse.unquote(path[len("/api/outputs/") :]).strip()
+                outputs_root = app.config.outputs_dir.resolve()
+                target = (outputs_root / Path(fname).name).resolve()
+                if not str(target).startswith(str(outputs_root)) or not target.is_file():
+                    self._send_json({"error": "File output tidak ditemukan"}, 404)
+                    return
+                mime, _ = mimetypes.guess_type(str(target))
+                if target.suffix.lower() == ".svg":
+                    mime = "image/svg+xml"
+                raw = target.read_bytes()
+                inline = (qs.get("inline") or ["0"])[0] == "1"
+                disp = "inline" if inline else "attachment"
+                safe_disp = target.name.replace('"', "")
+                self.send_response(200)
+                self.send_header("Content-Type", mime or "application/octet-stream")
+                self.send_header("Content-Disposition", f'{disp}; filename="{safe_disp}"')
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("Cache-Control", "private, max-age=3600")
                 self.end_headers()
                 self.wfile.write(raw)
@@ -382,11 +405,32 @@ def _make_handler(app: SolusApp):
                 except Exception:
                     return
 
+            created_files: list[str] = []
+
+            def _on_file(meta: dict[str, Any]) -> None:
+                sname = str(meta.get("saved_name") or "").strip()
+                if sname and sname not in created_files:
+                    created_files.append(sname)
+                try:
+                    _safe_sse({"type": "file", "file": meta})
+                except Exception:
+                    return
+
+            def _file_suffix() -> str:
+                return "\n".join(f"[File: {n}]" for n in created_files)
+
             set_tool_listener(_on_tool)
+            set_file_listener(_on_file)
             try:
                 if text_blocks:
                     _on_tool("file_reader", "Baca file", "done")
-                recalled, stream = app.chat.stream_turn(sid, text, display_text=display_text, images=image_paths)
+                recalled, stream = app.chat.stream_turn(
+                    sid,
+                    text,
+                    display_text=display_text,
+                    images=image_paths,
+                    extra_assistant_suffix=_file_suffix,
+                )
                 refreshed = app.store.get_session(sid) or session
                 _safe_sse({"type": "session", "session_id": sid, "title": refreshed["title"]})
                 for delta in stream:
@@ -404,6 +448,7 @@ def _make_handler(app: SolusApp):
                     return
             finally:
                 set_tool_listener(None)
+                set_file_listener(None)
 
     return Handler
 

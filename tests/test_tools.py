@@ -42,5 +42,24 @@ class TestTools(unittest.TestCase):
             self.assertIn("Ringkasan singkat.", out)
 
 
+    def test_create_file_tool_writes_and_emits_event(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from solus.tools.events import set_file_listener
+        from solus.tools.files import make_file_tools
+
+        seen = []
+        set_file_listener(lambda meta: seen.append(meta))
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                create_file = make_file_tools(Path(td))[0]
+                out = create_file("../halo dunia.svg", "<svg xmlns='http://www.w3.org/2000/svg'></svg>")
+                self.assertIn("halo_dunia.svg", out)
+                self.assertTrue((Path(td) / "halo_dunia.svg").is_file())
+                self.assertEqual(len(seen), 1)
+                self.assertEqual(seen[0]["kind"], "image")
+        finally:
+            set_file_listener(None)
+
 if __name__ == "__main__":
     unittest.main()
