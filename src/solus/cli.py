@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
+import threading
 import webbrowser
 from pathlib import Path
 
@@ -12,28 +14,64 @@ from solus.config import SolusConfig
 from solus.web.server import SolusApp, create_server
 
 
-def _run_cli_chat(app: SolusApp) -> None:
-    session = app.chat.ensure_session(None)
-    print(f"CYHOEDDUSS-SOLUS v{__version__} (mode CLI). Ketik 'keluar' untuk berhenti.")
-    while True:
+def _open_browser_async(url: str) -> None:
+    def _open_browser() -> None:
+        import shutil
+        import subprocess
+        import time
+
+        time.sleep(0.4)
+        if shutil.which("termux-open-url"):
+            try:
+                subprocess.run(
+                    ["termux-open-url", url],
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                return
+            except Exception:
+                pass
+        if shutil.which("am"):
+            try:
+                subprocess.run(
+                    ["am", "start", "-a", "android.intent.action.VIEW", "-d", url],
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                return
+            except Exception:
+                pass
         try:
-            text = input("\nPartner> ").strip()
-        except (EOFError, KeyboardInterrupt):
-            print()
-            break
-        if not text:
-            continue
-        if text.lower() in ("keluar", "exit", "quit"):
-            break
-        quick = app.chat.maybe_quick_action(text)
-        if quick.handled:
-            print(f"SOLUS> {quick.reply}")
-            continue
-        print("SOLUS> ", end="", flush=True)
-        _, stream = app.chat.stream_turn(session["id"], text)
-        for delta in stream:
-            print(delta, end="", flush=True)
-        print()
+            webbrowser.open(url)
+        except Exception:
+            pass
+
+    threading.Thread(target=_open_browser, daemon=True).start()
+
+
+def _run_web_ui(app: SolusApp, cfg: SolusConfig, *, open_browser: bool) -> int:
+    server = create_server(app)
+    url = f"http://{cfg.host}:{cfg.port}"
+    print(f"CYHOEDDUSS-SOLUS v{__version__} berjalan di {url}")
+    print(f"Engine: {app.settings.engine} | Backend: {app.settings.backend} | Home: {cfg.base_dir}")
+    if app.settings.engine == "litert":
+        def _preload_model() -> None:
+            try:
+                st = app.engine.load()
+                print(f"[SOLUS] Model siap otomatis: {st.model} ({st.backend})")
+            except Exception as exc:
+                print(f"[SOLUS] Auto-load dilewati: {exc}")
+
+        threading.Thread(target=_preload_model, daemon=True).start()
+    if open_browser:
+        _open_browser_async(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -42,6 +80,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=int(os.environ.get("SOLUS_PORT", "8765")))
     parser.add_argument("--home", default=os.environ.get("SOLUS_HOME", ""))
     parser.add_argument("--no-browser", action="store_true", help="Jangan buka browser otomatis")
+    parser.add_argument("--web", action="store_true", help="Langsung buka Web UI")
     parser.add_argument("--plain", action="store_true", help="Jalankan Plain Terminal UI ala MNEMOS")
     parser.add_argument("--cli", action="store_true", help="Alias untuk --plain")
     parser.add_argument("--curses", action="store_true", help="Jalankan Curses Terminal UI penuh ala MNEMOS")
@@ -51,93 +90,34 @@ def main(argv: list[str] | None = None) -> int:
     cfg = SolusConfig(base_dir=base_dir, host=args.host, port=args.port)
     app = SolusApp(cfg)
 
-    try:
-        if args.curses or args.plain or args.cli:
-            if args.curses:
-                from solus.ui.curses_ui import run_curses_ui
-                rc = run_curses_ui(app)
-            else:
-                from solus.ui.plain import run_plain_ui
-                rc = run_plain_ui(app)
-            try:
-                from solus.ui.loader import silence_native_stdio
-                with silence_native_stdio():
-                    app.close()
-            except Exception:
-                pass
-            import sys
-            sys.stdout.flush()
-            sys.stderr.flush()
-            if rc == 0:
-                os._exit(0)
-            return rc
+    from solus.ui.launcher import play_closing_wave, run_launcher
 
-        server = create_server(app)
-        url = f"http://{cfg.host}:{cfg.port}"
-        print(f"CYHOEDDUSS-SOLUS v{__version__} berjalan di {url}")
-        print(f"Engine: {app.settings.engine} | Backend: {app.settings.backend} | Home: {cfg.base_dir}")
-        if app.settings.engine == "litert":
-            def _preload_model() -> None:
-                try:
-                    st = app.engine.load()
-                    print(f"[SOLUS] Model siap otomatis: {st.model} ({st.backend})")
-                except Exception as exc:
-                    print(f"[SOLUS] Auto-load dilewati: {exc}")
+    mode = ""
+    if args.web:
+        mode = "web"
+    elif args.curses:
+        mode = "curses"
+    elif args.plain or args.cli:
+        mode = "plain"
+    else:
+        mode = run_launcher(app)
 
-            import threading
-            threading.Thread(target=_preload_model, daemon=True).start()
-        if not args.no_browser:
-            def _open_browser() -> None:
-                import shutil, subprocess, time
-                time.sleep(0.4)
-                if shutil.which("termux-open-url"):
-                    try:
-                        subprocess.run(["termux-open-url", url], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                        return
-                    except Exception:
-                        pass
-                if shutil.which("am"):
-                    try:
-                        subprocess.run(
-                            ["am", "start", "-a", "android.intent.action.VIEW", "-d", url],
-                            check=False,
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
-                        )
-                        return
-                    except Exception:
-                        pass
-                try:
-                    webbrowser.open(url)
-                except Exception:
-                    pass
+    rc = 0
+    if mode == "curses":
+        from solus.ui.curses_ui import run_curses_ui
+        rc = run_curses_ui(app)
+    elif mode == "plain":
+        from solus.ui.plain import run_plain_ui
+        rc = run_plain_ui(app)
+    elif mode == "web":
+        rc = _run_web_ui(app, cfg, open_browser=not args.no_browser)
 
-            import threading
-            threading.Thread(target=_open_browser, daemon=True).start()
-        try:
-            server.serve_forever()
-        except KeyboardInterrupt:
-            print("\nMematikan SOLUS...")
-        try:
-            from solus.ui.loader import silence_native_stdio
-            with silence_native_stdio():
-                app.close()
-        except Exception:
-            pass
-        import sys
-        sys.stdout.write("\033[3J\033[2J\033[H✦ SOLUS closed.\n")
-        sys.stdout.flush()
+    play_closing_wave(app)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    if rc == 0:
         os._exit(0)
-    finally:
-        try:
-            from solus.ui.loader import silence_native_stdio
-            with silence_native_stdio():
-                app.close()
-        except Exception:
-            try:
-                app.close()
-            except Exception:
-                pass
+    return rc
 
 
 if __name__ == "__main__":
