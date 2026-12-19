@@ -44,6 +44,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-browser", action="store_true", help="Jangan buka browser otomatis")
     parser.add_argument("--plain", action="store_true", help="Jalankan Plain Terminal UI ala MNEMOS")
     parser.add_argument("--cli", action="store_true", help="Alias untuk --plain")
+    parser.add_argument("--curses", action="store_true", help="Jalankan Curses Terminal UI penuh ala MNEMOS")
     args = parser.parse_args(argv)
 
     base_dir = Path(args.home).expanduser().resolve() if args.home else Path.cwd().resolve()
@@ -51,9 +52,13 @@ def main(argv: list[str] | None = None) -> int:
     app = SolusApp(cfg)
 
     try:
-        if args.plain or args.cli:
-            from solus.ui.plain import run_plain_ui
-            rc = run_plain_ui(app)
+        if args.curses or args.plain or args.cli:
+            if args.curses:
+                from solus.ui.curses_ui import run_curses_ui
+                rc = run_curses_ui(app)
+            else:
+                from solus.ui.plain import run_plain_ui
+                rc = run_plain_ui(app)
             try:
                 from solus.ui.loader import silence_native_stdio
                 with silence_native_stdio():
