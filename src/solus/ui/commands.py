@@ -1,0 +1,318 @@
+"""Shared English slash-command handler, MNEMOS-style formatter, and autocomplete for SOLUS Terminal UIs."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from solus.tools import available_tools
+
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
+
+_GOLD = "\033[38;5;220m"
+_GOLD_BOLD = "\033[1;38;5;220m"
+_AMBER = "\033[1;38;5;214m"
+_GREEN = "\033[1;38;5;114m"
+_RED = "\033[1;38;5;203m"
+_MUTED = "\033[38;5;245m"
+_RESET = "\033[0m"
+
+# (category, base_command, usage, short_description)
+COMMAND_SPECS: tuple[tuple[str, str, str, str], ...] = (
+    ("Session & Chat", "/new", "/new", "Start a new chat session"),
+    ("Session & Chat", "/sessions", "/sessions [num]", "List or switch chat sessions"),
+    ("Session & Chat", "/clear", "/clear", "Clear terminal screen"),
+    ("Memory & Persona", "/memory", "/memory", "List saved long-term memories"),
+    ("Memory & Persona", "/remember", "/remember <text>", "Save a fact to long-term memory"),
+    ("Memory & Persona", "/persona", "/persona [text]", "View or update system persona"),
+    ("Model & Tools", "/model", "/model", "List available .litertlm models"),
+    ("Model & Tools", "/backend", "/backend <gpu|cpu>", "Switch backend and reload model"),
+    ("Model & Tools", "/file", "/file <path> [ask]", "Attach a text file or image"),
+    ("Model & Tools", "/tools", "/tools", "List active native tools"),
+    ("System", "/status", "/status", "Show engine, backend, and session status"),
+    ("System", "/help", "/help", "Show complete command list"),
+    ("System", "/exit", "/exit", "Exit SOLUS cleanly"),
+)
+
+SLASH_COMMANDS: tuple[str, ...] = tuple(spec[1] for spec in COMMAND_SPECS)
+
+
+@dataclass
+class CommandResult:
+    handled: bool = False
+    output: str = ""
+    preformatted: bool = False
+    should_exit: bool = False
+    clear_screen: bool = False
+    new_session_id: str | None = None
+    prompt_override: str | None = None
+    display_override: str | None = None
+    images: list[str] = field(default_factory=list)
+    tool_events: list[tuple[str, str]] = field(default_factory=list)
+
+
+def format_help_text(*, color: bool = False) -> str:
+    """Render categorized, numbered command list styled after CYHOEDDUSS-MNEMOS."""
+    lines: list[str] = []
+    seen_cats: list[str] = []
+    grouped: dict[str, list[tuple[str, str]]] = {}
+    for cat, _base, usage, desc in COMMAND_SPECS:
+        if cat not in grouped:
+            seen_cats.append(cat)
+            grouped[cat] = []
+        grouped[cat].append((usage, desc))
+
+    idx = 1
+    for cat in seen_cats:
+        lines.append(f"{_GOLD_BOLD}[{cat}]{_RESET}" if color else f"[{cat}]")
+        for usage, desc in grouped[cat]:
+            num = f"{idx:>2}."
+            if color:
+                lines.append(f"  {_AMBER}{num}{_RESET} {usage} {_MUTED}—{_RESET} {desc}")
+            else:
+                lines.append(f"  {num} {usage} — {desc}")
+            idx += 1
+    return "\n".join(lines)
+
+
+HELP_TEXT = format_help_text(color=False)
+
+
+def format_command_table(prefix: str = "/", *, limit: int = 12, color: bool = False) -> str:
+    """Render a compact 2-column slash-command table with vertical separator."""
+    low = (prefix or "/").strip().lower()
+    if not low.startswith("/"):
+        low = "/" + low
+    matches = sorted(
+        ((base, desc) for _cat, base, _usage, desc in COMMAND_SPECS if base.startswith(low)),
+        key=lambda item: item[0],
+    )
+    if not matches:
+        return f"No commands matching '{prefix}'. Type /help."
+
+    shown = matches[:limit]
+    remaining = len(matches) - len(shown)
+    col_w = max(18, max(len(base) for base, _ in shown) + 2)
+
+    lines: list[str] = []
+    for base, desc in shown:
+        padded = base.ljust(col_w)
+        if color:
+            lines.append(f"  {_GOLD_BOLD}{padded}{_RESET} {_MUTED}│{_RESET} {desc}")
+        else:
+            lines.append(f"  {padded} | {desc}")
+    if remaining > 0:
+        note = f"  ... (+{remaining} more commands, type /help)"
+        lines.append(f"{_MUTED}{note}{_RESET}" if color else note)
+    return "\n".join(lines)
+
+
+def _format_status(app: Any, session_id: str, *, color: bool = False) -> str:
+    st = app.engine.status()
+    sess = app.store.get_session(session_id)
+    loaded = bool(st.extra.get("loaded"))
+    tools_count = len(available_tools(include_memory=True, include_files=True))
+
+    if color:
+        online_val = f"{_GREEN}● ONLINE{_RESET}" if st.online else f"{_RED}● OFFLINE{_RESET}"
+        load_val = f"{_GREEN}loaded{_RESET}" if loaded else f"{_AMBER}unloaded{_RESET}"
+        tools_val = f"{_GREEN}{tools_count} active{_RESET}"
+    else:
+        online_val = "● ONLINE" if st.online else "● OFFLINE"
+        load_val = "loaded" if loaded else "unloaded"
+        tools_val = f"{tools_count} active"
+
+    model_name = st.model or "-"
+    rows = [
+        ("Status", online_val),
+        ("Engine", str(st.engine)),
+        ("Backend", str(st.backend or app.settings.backend).upper()),
+        ("Model", f"{model_name} ({load_val})"),
+        ("Session", str(sess["title"] if sess else "-")),
+        ("Tools", tools_val),
+        ("Outputs", str(app.config.outputs_dir)),
+    ]
+    key_w = max(len(k) for k, _ in rows)
+    header = f"{_GOLD_BOLD}SOLUS Status:{_RESET}" if color else "SOLUS Status:"
+    lines = [header]
+    for k, v in rows:
+        label = k.ljust(key_w)
+        if color:
+            lines.append(f"  {_GOLD}{label}{_RESET} {_MUTED}:{_RESET} {v}")
+        else:
+            lines.append(f"  {label} : {v}")
+    return "\n".join(lines)
+
+
+def complete_slash_commands(prefix: str) -> list[str]:
+    """Return matching English slash commands for Tab autocomplete."""
+    low = (prefix or "").strip().lower()
+    if not low.startswith("/"):
+        return []
+    return [c for c in SLASH_COMMANDS if c.startswith(low)]
+
+
+def handle_slash_command(
+    raw: str,
+    app: Any,
+    session_id: str,
+    *,
+    color: bool = False,
+) -> CommandResult:
+    """Process a SOLUS slash command (without Harian, Vault, or cloud APIs)."""
+    text = (raw or "").strip()
+    if not text.startswith("/"):
+        return CommandResult(handled=False)
+
+    if text == "/":
+        return CommandResult(
+            handled=True,
+            output=format_command_table("/", limit=12, color=color),
+            preformatted=True,
+        )
+
+    parts = text.split(maxsplit=1)
+    cmd = parts[0].lower()
+    arg = parts[1].strip() if len(parts) > 1 else ""
+
+    if cmd in ("/exit", "/quit", "/keluar"):
+        return CommandResult(handled=True, output="Sampai jumpa, Partner.", should_exit=True)
+
+    if cmd in ("/help", "/bantuan"):
+        return CommandResult(
+            handled=True,
+            output=format_help_text(color=color),
+            preformatted=True,
+        )
+
+    if cmd == "/clear":
+        return CommandResult(handled=True, clear_screen=True)
+
+    if cmd in ("/new", "/baru"):
+        sess = app.store.create_session("Sesi Baru")
+        return CommandResult(
+            handled=True,
+            output=f"New session created: {sess['title']}",
+            new_session_id=sess["id"],
+        )
+
+    if cmd in ("/sessions", "/sesi"):
+        sessions = app.store.list_sessions()
+        if not sessions:
+            return CommandResult(handled=True, output="No saved sessions yet.")
+        if arg and arg.isdigit():
+            idx = int(arg) - 1
+            if 0 <= idx < len(sessions):
+                chosen = sessions[idx]
+                return CommandResult(
+                    handled=True,
+                    output=f"Switched to session [{arg}]: {chosen['title']}",
+                    new_session_id=chosen["id"],
+                )
+            return CommandResult(handled=True, output=f"Invalid session number (1..{len(sessions)}).")
+        lines = ["Sessions (use /sessions <num> to switch):"]
+        for i, s in enumerate(sessions[:15], 1):
+            mark = "*" if s["id"] == session_id else " "
+            lines.append(f"  {mark} {i}. {s['title']}")
+        return CommandResult(handled=True, output="\n".join(lines))
+
+    if cmd in ("/memory", "/memori"):
+        mems = app.store.list_memories()
+        if not mems:
+            return CommandResult(handled=True, output="No memories saved yet. Use /remember <text>.")
+        lines = [f"Saved memories ({len(mems)}):"]
+        for m in mems[:20]:
+            lines.append(f"  - [{m['tag']}] {m['content']}")
+        return CommandResult(handled=True, output="\n".join(lines))
+
+    if cmd in ("/remember", "/ingat"):
+        if not arg:
+            return CommandResult(handled=True, output="Usage: /remember <important fact>")
+        mem = app.store.add_memory(arg, tag="umum")
+        return CommandResult(handled=True, output=f"Saved to memory: {mem['content']}")
+
+    if cmd == "/persona":
+        if not arg:
+            return CommandResult(handled=True, output=f"Active persona:\n{app.config.load_persona()}")
+        saved = app.config.save_persona(arg)
+        return CommandResult(handled=True, output=f"Persona updated:\n{saved}")
+
+    if cmd == "/model":
+        models = app.engine.list_models()
+        st = app.engine.status()
+        loaded = bool(st.extra.get("loaded"))
+        lines = [
+            f"Active model: {st.model or '-'} ({st.backend or app.settings.backend}, {'loaded' if loaded else 'unloaded'})"
+        ]
+        if not models:
+            lines.append("No .litertlm models found in /sdcard/Download/cyhoedduss-solus/.")
+        else:
+            lines.append("Available models:")
+            for m in models:
+                size_mb = round(int(m.get("size_bytes") or 0) / (1024 * 1024), 1)
+                lines.append(f"  - {m['name']} ({size_mb} MB)")
+        return CommandResult(handled=True, output="\n".join(lines))
+
+    if cmd == "/backend":
+        choice = arg.lower()
+        if choice not in ("gpu", "cpu"):
+            return CommandResult(handled=True, output=f"Active backend: {app.settings.backend}. Usage: /backend gpu|cpu")
+        app.apply_settings({"backend": choice})
+        try:
+            st = app.engine.load()
+            return CommandResult(handled=True, output=f"Backend set to {st.backend.upper()} — model ready: {st.model}")
+        except Exception as exc:
+            return CommandResult(handled=True, output=f"Backend set to {choice.upper()}, load failed: {exc}")
+
+    if cmd == "/tools":
+        names = available_tools(include_memory=True, include_files=True)
+        lines = [f"Active tools ({len(names)}):"]
+        for name in names:
+            lines.append(f"  - {name}")
+        return CommandResult(handled=True, output="\n".join(lines))
+
+    if cmd == "/status":
+        return CommandResult(
+            handled=True,
+            output=_format_status(app, session_id, color=color),
+            preformatted=True,
+        )
+
+    if cmd == "/file":
+        if not arg:
+            return CommandResult(handled=True, output="Usage: /file <path> [question]")
+        toks = arg.split(maxsplit=1)
+        fpath = Path(toks[0]).expanduser()
+        question = toks[1].strip() if len(toks) > 1 else ""
+        if not fpath.is_file():
+            return CommandResult(handled=True, output=f"File not found: {fpath}")
+        if fpath.suffix.lower() in IMAGE_EXTS:
+            q = question or "Jelaskan isi gambar ini."
+            return CommandResult(
+                handled=True,
+                prompt_override=q,
+                display_override=f"[Gambar: {fpath.name}] {q}",
+                images=[str(fpath)],
+                tool_events=[("vision", fpath.name)],
+            )
+        try:
+            content = fpath.read_text(encoding="utf-8", errors="replace").strip()[:3000]
+        except Exception as exc:
+            return CommandResult(handled=True, output=f"Failed to read file: {exc}")
+        if not content:
+            return CommandResult(handled=True, output=f"File is empty: {fpath.name}")
+        wrapper = (
+            f'Berikut isi lengkap file "{fpath.name}" yang sudah dibaca sistem:\n'
+            f"---\n{content}\n---\n"
+            "Gunakan teks di atas untuk menjawab; jangan katakan tidak bisa mengakses file lokal."
+        )
+        q = question or "Ringkas isi file ini."
+        return CommandResult(
+            handled=True,
+            prompt_override=f"{wrapper}\n\n{q}",
+            display_override=f"[Lampiran: {fpath.name}] {q}",
+            tool_events=[("file_reader", fpath.name)],
+        )
+
+    return CommandResult(handled=True, output=f"Unknown command: {cmd}. Type /help.")

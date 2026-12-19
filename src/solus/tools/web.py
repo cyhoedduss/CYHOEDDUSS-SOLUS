@@ -1,4 +1,4 @@
-"""Web search (DuckDuckGo HTML/Lite, no API key) and safe URL reader tools for SOLUS."""
+"""Web search (DuckDuckGo HTML, no API key) with auto fetch_url enrichment for SOLUS."""
 
 from __future__ import annotations
 
@@ -17,25 +17,46 @@ _UA = (
     "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 )
 
+_SKIP_TAGS = {
+    "script",
+    "style",
+    "noscript",
+    "svg",
+    "head",
+    "nav",
+    "header",
+    "footer",
+    "aside",
+    "form",
+    "button",
+    "select",
+    "iframe",
+}
+
+_BLOCK_TAGS = {"p", "br", "div", "li", "h1", "h2", "h3", "h4", "tr", "section"}
+
 
 class _TextExtractor(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
-        self._skip = 0
+        self._skip_stack: list[str] = []
         self.parts: list[str] = []
 
     def handle_starttag(self, tag: str, attrs) -> None:
-        if tag in ("script", "style", "noscript", "svg", "head"):
-            self._skip += 1
-        elif tag in ("p", "br", "div", "li", "h1", "h2", "h3", "h4", "tr"):
+        t = tag.lower()
+        if t in _SKIP_TAGS:
+            self._skip_stack.append(t)
+        elif not self._skip_stack and t in _BLOCK_TAGS:
             self.parts.append("\n")
 
     def handle_endtag(self, tag: str) -> None:
-        if tag in ("script", "style", "noscript", "svg", "head") and self._skip > 0:
-            self._skip -= 1
+        t = tag.lower()
+        if t in self._skip_stack:
+            idx = len(self._skip_stack) - 1 - self._skip_stack[::-1].index(t)
+            del self._skip_stack[idx:]
 
     def handle_data(self, data: str) -> None:
-        if self._skip == 0 and data.strip():
+        if not self._skip_stack and data.strip():
             self.parts.append(data.strip())
 
 
@@ -61,13 +82,27 @@ def _is_safe_public_url(url: str) -> tuple[bool, str]:
     return True, ""
 
 
-def _clean_html(raw: str) -> str:
+def _extract_text(fragment: str) -> str:
     parser = _TextExtractor()
-    parser.feed(raw)
+    parser.feed(fragment)
     text = " ".join(parser.parts)
     text = re.sub(r"[ \t]+", " ", text)
+    text = re.sub(r" *\n *", "\n", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
+
+
+def _clean_html(raw: str) -> str:
+    for pattern in (
+        r"<main\b[^>]*>(.*?)</main>",
+        r"<article\b[^>]*>(.*?)</article>",
+    ):
+        match = re.search(pattern, raw, flags=re.S | re.I)
+        if match:
+            focused = _extract_text(match.group(1))
+            if len(focused) >= 120:
+                return focused
+    return _extract_text(raw)
 
 
 def _unwrap_ddg_url(href: str) -> str:
@@ -83,8 +118,31 @@ def _unwrap_ddg_url(href: str) -> str:
     return href
 
 
+def fetch_url(url: str, max_chars: int = 3500, timeout: int = 10) -> str:
+    """Fetch and extract clean readable text from a public web URL."""
+    clean_url = (url or "").strip()
+    ok, reason = _is_safe_public_url(clean_url)
+    if not ok:
+        return f"Tidak dapat membuka URL: {reason}"
+    emit_tool_event("fetch_url", "Membaca halaman web...")
+    cap = max(500, min(8000, int(max_chars or 3500)))
+    tout = max(3, min(15, int(timeout or 10)))
+    req = urllib.request.Request(clean_url, headers={"User-Agent": _UA})
+    try:
+        with urllib.request.urlopen(req, timeout=tout) as resp:
+            raw = resp.read(512_000).decode("utf-8", errors="replace")
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+    except Exception as exc:
+        return f"Gagal membuka URL '{clean_url}': {exc}"
+
+    text = _clean_html(raw) if "html" in ctype or "<html" in raw[:500].lower() else raw.strip()
+    if len(text) > cap:
+        text = text[:cap].rstrip() + "\n...(dipotong agar hemat konteks)"
+    return f"Isi dari {clean_url}:\n\n{text}" if text else f"Halaman {clean_url} tidak berisi teks yang terbaca."
+
+
 def web_search(query: str, max_results: int = 5) -> str:
-    """Search the web using DuckDuckGo and return titles, URLs, and short snippets."""
+    """Search the web via DuckDuckGo and automatically read top results with fetch_url."""
     q = (query or "").strip()
     if not q:
         return "Kata kunci pencarian tidak boleh kosong."
@@ -120,26 +178,24 @@ def web_search(query: str, max_results: int = 5) -> str:
         lines.append(f"{idx}. {title}\n   URL: {link}")
         if snip:
             lines.append(f"   Ringkasan: {snip}")
+
+    fetch_cap = 2
+    fetched_blocks: list[str] = []
+    for title, link, _ in results:
+        if len(fetched_blocks) >= fetch_cap:
+            break
+        ok, _ = _is_safe_public_url(link)
+        if not ok:
+            continue
+        body = fetch_url(link, max_chars=1800, timeout=6)
+        if body.startswith("Isi dari "):
+            fetched_blocks.append(f"[{title}]\n{body}")
+
+    if fetched_blocks:
+        lines.append("\nIsi halaman teratas (dibaca otomatis lewat fetch_url):")
+        lines.extend(fetched_blocks)
+        lines.append(
+            "\nGunakan fakta/angka dari isi halaman di atas untuk langsung menjawab pertanyaan secara konkret."
+        )
+
     return "\n".join(lines)
-
-
-def fetch_url(url: str, max_chars: int = 3500) -> str:
-    """Fetch and extract clean readable text from a public web URL."""
-    clean_url = (url or "").strip()
-    ok, reason = _is_safe_public_url(clean_url)
-    if not ok:
-        return f"Tidak dapat membuka URL: {reason}"
-    emit_tool_event("fetch_url", "Membaca halaman web...")
-    cap = max(500, min(8000, int(max_chars or 3500)))
-    req = urllib.request.Request(clean_url, headers={"User-Agent": _UA})
-    try:
-        with urllib.request.urlopen(req, timeout=12) as resp:
-            raw = resp.read(512_000).decode("utf-8", errors="replace")
-            ctype = (resp.headers.get("Content-Type") or "").lower()
-    except Exception as exc:
-        return f"Gagal membuka URL '{clean_url}': {exc}"
-
-    text = _clean_html(raw) if "html" in ctype or "<html" in raw[:500].lower() else raw.strip()
-    if len(text) > cap:
-        text = text[:cap].rstrip() + "\n...(dipotong agar hemat konteks)"
-    return f"Isi dari {clean_url}:\n\n{text}" if text else f"Halaman {clean_url} tidak berisi teks yang terbaca."

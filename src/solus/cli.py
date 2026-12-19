@@ -42,7 +42,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=int(os.environ.get("SOLUS_PORT", "8765")))
     parser.add_argument("--home", default=os.environ.get("SOLUS_HOME", ""))
     parser.add_argument("--no-browser", action="store_true", help="Jangan buka browser otomatis")
-    parser.add_argument("--cli", action="store_true", help="Jalankan di mode terminal interaktif")
+    parser.add_argument("--plain", action="store_true", help="Jalankan Plain Terminal UI ala MNEMOS")
+    parser.add_argument("--cli", action="store_true", help="Alias untuk --plain")
     args = parser.parse_args(argv)
 
     base_dir = Path(args.home).expanduser().resolve() if args.home else Path.cwd().resolve()
@@ -50,9 +51,21 @@ def main(argv: list[str] | None = None) -> int:
     app = SolusApp(cfg)
 
     try:
-        if args.cli:
-            _run_cli_chat(app)
-            return 0
+        if args.plain or args.cli:
+            from solus.ui.plain import run_plain_ui
+            rc = run_plain_ui(app)
+            try:
+                from solus.ui.loader import silence_native_stdio
+                with silence_native_stdio():
+                    app.close()
+            except Exception:
+                pass
+            import sys
+            sys.stdout.flush()
+            sys.stderr.flush()
+            if rc == 0:
+                os._exit(0)
+            return rc
 
         server = create_server(app)
         url = f"http://{cfg.host}:{cfg.port}"
@@ -100,9 +113,26 @@ def main(argv: list[str] | None = None) -> int:
             server.serve_forever()
         except KeyboardInterrupt:
             print("\nMematikan SOLUS...")
-        return 0
+        try:
+            from solus.ui.loader import silence_native_stdio
+            with silence_native_stdio():
+                app.close()
+        except Exception:
+            pass
+        import sys
+        sys.stdout.write("\033[3J\033[2J\033[H✦ SOLUS closed.\n")
+        sys.stdout.flush()
+        os._exit(0)
     finally:
-        app.close()
+        try:
+            from solus.ui.loader import silence_native_stdio
+            with silence_native_stdio():
+                app.close()
+        except Exception:
+            try:
+                app.close()
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":
