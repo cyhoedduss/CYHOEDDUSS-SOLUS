@@ -247,10 +247,14 @@ function ensureTurnSpacerAtEnd() {
   if (box.lastElementChild !== turnSpacer) box.appendChild(turnSpacer);
 }
 
-function updateTurnBottomSpace() {
+let lastSpacerH = 0;
+function updateTurnBottomSpace(force = false) {
   const box = document.getElementById('messages');
   if (!box || !lastUserEl || !box.contains(lastUserEl)) {
-    turnSpacer.style.height = '0px';
+    if (lastSpacerH !== 0) {
+      lastSpacerH = 0;
+      turnSpacer.style.height = '0px';
+    }
     return 0;
   }
   ensureTurnSpacerAtEnd();
@@ -259,29 +263,138 @@ function updateTurnBottomSpace() {
   const spacerTop = turnSpacer.offsetTop;
   const usedH = Math.max(lastUserEl.offsetHeight, spacerTop - userTop) + 24;
   const needed = Math.max(0, Math.floor(viewH - usedH));
-  const prev = parseInt(turnSpacer.style.height || '0', 10) || 0;
-  if (needed > prev || prev - needed >= 32 || (needed === 0 && prev !== 0)) {
-    turnSpacer.style.height = `${needed}px`;
+  // Jangan pangkas turnSpacer saat keyboard sedang terbuka (input fokus),
+  // agar scrollHeight tidak menyusut & browser tidak menjepit scrollTop ke bawah.
+  const kbOpen = document.activeElement && document.activeElement.id === 'input';
+  if (!force && kbOpen && needed < lastSpacerH) {
+    return userTop;
   }
-  return needed;
+  if (force || needed > lastSpacerH || lastSpacerH - needed >= 32 || (needed === 0 && lastSpacerH !== 0)) {
+    if (needed !== lastSpacerH) {
+      lastSpacerH = needed;
+      turnSpacer.style.height = `${needed}px`;
+    }
+  }
+  return userTop;
 }
 
-function pinUserBubbleToTop(el) {
+let pinScrollRaf = null;
+function stopPinScrollAnim() {
+  if (pinScrollRaf !== null) {
+    window.cancelAnimationFrame(pinScrollRaf);
+    pinScrollRaf = null;
+  }
+}
+
+function animatePinUserBubbleToTop(el, duration = 320, onDone = null) {
+  const box = document.getElementById('messages');
+  if (!box || !el || !box.contains(el)) {
+    if (typeof onDone === 'function') onDone();
+    return;
+  }
+  stopPinScrollAnim();
+  userInterruptedPin = false;
+  lastUserEl = el;
+  const fromTop = box.scrollTop;
+  const cachedTargetTop = Math.max(0, updateTurnBottomSpace(true) - 12);
+  const start = performance.now();
+  const step = (now) => {
+    pinScrollRaf = null;
+    if (!lastUserEl || !box.contains(lastUserEl)) {
+      if (typeof onDone === 'function') onDone();
+      return;
+    }
+    const t = Math.min(1, (now - start) / duration);
+    const eased = 1 - Math.pow(1 - t, 3);
+    if (t < 1) {
+      box.scrollTop = fromTop + (cachedTargetTop - fromTop) * eased;
+      pinScrollRaf = window.requestAnimationFrame(step);
+    } else {
+      box.scrollTop = Math.max(0, lastUserEl.offsetTop - 12);
+      if (typeof onDone === 'function') onDone();
+    }
+  };
+  pinScrollRaf = window.requestAnimationFrame(step);
+}
+
+function pinUserBubbleToTop(el, forceSpacer = false) {
   const box = document.getElementById('messages');
   if (!box || !el || !box.contains(el)) return;
   lastUserEl = el;
-  updateTurnBottomSpace();
-  const topTarget = Math.max(0, el.offsetTop - 12);
-  box.scrollTo({ top: topTarget, behavior: 'auto' });
+  const userTop = updateTurnBottomSpace(forceSpacer);
+  if (pinScrollRaf !== null) return;
+  const topTarget = Math.max(0, userTop - 12);
+  if (Math.abs(box.scrollTop - topTarget) > 1) {
+    box.scrollTop = topTarget;
+  }
 }
 
-// Sesaat setelah kirim, keyboard menutup dan area chat membesar:
-// pasang lagi bubble user di paling atas setiap ukurannya berubah.
+// Jaga posisi percakapan saat ukuran area chat berubah (keyboard buka/tutup):
+// - Saat pinUntil aktif (habis Kirim): tumbuhin spacer monotonik & kunci bubble user di atas.
+// - Saat keyboard buka biasa: ikutkan scroll hanya jika ujung jawaban panjang tertutup keyboard.
+// - Saat keyboard tutup biasa: biarkan posisi tetap (tidak menarik jawaban pendek ke bawah).
 let pinUntil = 0;
-if (window.ResizeObserver) {
+let pinRafId = null;
+let lastMsgViewH = 0;
+let userInterruptedPin = false;
+const msgBoxEl = document.getElementById('messages');
+
+function cancelActivePin() {
+  userInterruptedPin = true;
+  pinUntil = 0;
+  stopPinScrollAnim();
+}
+
+if (msgBoxEl) {
+  lastMsgViewH = msgBoxEl.clientHeight;
+  msgBoxEl.addEventListener('touchstart', cancelActivePin, { passive: true });
+  msgBoxEl.addEventListener('wheel', cancelActivePin, { passive: true });
+}
+
+if (window.ResizeObserver && msgBoxEl) {
   new ResizeObserver(() => {
-    if (performance.now() < pinUntil && lastUserEl) pinUserBubbleToTop(lastUserEl);
-  }).observe(document.getElementById('messages'));
+    if (pinRafId !== null) return;
+    pinRafId = window.requestAnimationFrame(() => {
+      pinRafId = null;
+      const box = msgBoxEl;
+      const viewH = box.clientHeight;
+      if (performance.now() < pinUntil && lastUserEl && !userInterruptedPin) {
+        if (!box.contains(lastUserEl)) {
+          lastMsgViewH = viewH;
+          return;
+        }
+        ensureTurnSpacerAtEnd();
+        const userTop = lastUserEl.offsetTop;
+        const spacerTop = turnSpacer.offsetTop;
+        const usedH = Math.max(lastUserEl.offsetHeight, spacerTop - userTop) + 24;
+        const needed = Math.max(0, Math.floor(viewH - usedH));
+        if (needed > lastSpacerH) {
+          lastSpacerH = needed;
+          turnSpacer.style.height = `${needed}px`;
+        }
+        if (pinScrollRaf === null) {
+          const topTarget = Math.max(0, userTop - 12);
+          if (Math.abs(box.scrollTop - topTarget) > 1) {
+            box.scrollTop = topTarget;
+          }
+        }
+        lastMsgViewH = viewH;
+        return;
+      }
+      if (lastMsgViewH > 0 && viewH !== lastMsgViewH) {
+        const delta = lastMsgViewH - viewH;
+        const inputFocused = document.activeElement && document.activeElement.id === 'input';
+        if (delta > 0 && inputFocused) {
+          const realBottom = Math.max(0, box.scrollHeight - lastSpacerH);
+          const target = Math.max(0, realBottom - viewH);
+          if (target > box.scrollTop + 1) {
+            box.scrollTop = target;
+          }
+        }
+      }
+      lastMsgViewH = viewH;
+    });
+  }).observe(msgBoxEl);
 }
 
 function appendMessage(role, content, extraBadge = '', opts = {}) {
@@ -402,6 +515,7 @@ async function loadMessages(sessionId) {
   const box = document.getElementById('messages');
   box.innerHTML = '';
   lastUserEl = null;
+  lastSpacerH = 0;
   turnSpacer.style.height = '0px';
   if (!sessionId) {
     document.getElementById('compassBar').textContent = 'Topik: sesi baru';
@@ -748,9 +862,7 @@ async function sendOrStop() {
   }
   const assistantBody = appendMessage('assistant', '', '', { scroll: false });
   const userDiv = userBody.parentElement;
-  pinUntil = performance.now() + 1500;
-  pinUserBubbleToTop(userDiv);
-  requestAnimationFrame(() => pinUserBubbleToTop(userDiv));
+  const __solusPinUser = userDiv;
   const tpsPill = document.getElementById('tpsPill');
   const started = performance.now();
   let outText = '';
@@ -786,16 +898,17 @@ async function sendOrStop() {
     tailEl.innerHTML = (tail ? renderMd(tail) : '') + (withCursor ? '<span class="stream-cursor"></span>' : '');
   };
   let tokenCount = 0;
+  let lastTpsAt = 0;
   let statusTimer = null;
   const msgBox = document.getElementById('messages');
 
   const stopSmooth = () => {
     if (rafId !== null) {
-      window.clearTimeout(rafId);
+      window.cancelAnimationFrame(rafId);
       rafId = null;
     }
   };
-  // Efek mengetik ~25x per detik: halus, tanpa menggambar tiap frame.
+  // Efek mengetik 60 FPS tersinkronisasi vsync (requestAnimationFrame).
   const renderSmoothFrame = () => {
     rafId = null;
     if (streamDone || outText.length <= shownLen) return;
@@ -804,7 +917,7 @@ async function sendOrStop() {
     if (shownLen < outText.length) scheduleSmooth();
   };
   const scheduleSmooth = () => {
-    if (rafId === null) rafId = window.setTimeout(renderSmoothFrame, 40);
+    if (rafId === null) rafId = window.requestAnimationFrame(renderSmoothFrame);
   };
   let toolStrip = null;
   const usedTools = new Set();
@@ -820,10 +933,48 @@ async function sendOrStop() {
       statusTimer = null;
     }
   };
+  let pinAnimDone = false;
+  let pendingDoneEv = null;
+  const flushBufferedStream = () => {
+    if (pendingDoneEv) {
+      const ev = pendingDoneEv;
+      pendingDoneEv = null;
+      stopThinking();
+      streamDone = true;
+      stopSmooth();
+      if (outText) {
+        shownLen = outText.length;
+        assistantBody.innerHTML = renderMd(outText);
+        updateTurnBottomSpace();
+      }
+      if (ev.tok_per_s) tpsPill.textContent = `${Number(ev.tok_per_s).toFixed(1)} tok/s`;
+      if (ev.badge) {
+        const note = document.createElement('div');
+        note.className = 'tool-note';
+        note.innerHTML = `<span class="mem-badge">${esc(ev.badge)}</span>`;
+        assistantBody.parentElement.appendChild(note);
+      }
+    } else if (outText && !streamDone) {
+      stopThinking();
+      scheduleSmooth();
+    }
+  };
   renderThinking();
   statusTimer = setInterval(renderThinking, 1000);
+  pinUntil = performance.now() + 900;
+  const pinFinished = new Promise((resolve) => {
+    animatePinUserBubbleToTop(__solusPinUser, 320, () => {
+      pinAnimDone = true;
+      window.setTimeout(resolve, 60);
+    });
+  });
 
   try {
+    // Tunggu animasi keyboard turun + bubble naik selesai agar GPU Mali-G57 tidak rebutan dengan prefill LiteRT-LM.
+    await pinFinished;
+    if (activeAbort && activeAbort.signal.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
     const res = await fetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -872,20 +1023,30 @@ async function sendOrStop() {
           chip.innerHTML = `${GEAR_SVG}<span>${esc(tName)}</span>`;
 
         } else if (ev.type === 'delta') {
-          stopThinking();
-          if (toolStrip) {
-            toolStrip.querySelectorAll('.tool-live-chip:not(.done)').forEach(c => {
-              c.classList.add('done');
-              const tName = c.dataset.tool || '';
-              c.innerHTML = `${GEAR_SVG}<span>${esc(tName)}</span>`;
-            });
-          }
           outText += ev.text || '';
           tokenCount += Math.max(1, (ev.text || '').split(/\s+/).filter(Boolean).length);
-          scheduleSmooth();
-          const secs = Math.max(0.05, (performance.now() - started) / 1000);
-          tpsPill.textContent = `${(tokenCount / secs).toFixed(1)} tok/s`;
+          if (pinAnimDone) {
+            stopThinking();
+            if (toolStrip) {
+              toolStrip.querySelectorAll('.tool-live-chip:not(.done)').forEach(c => {
+                c.classList.add('done');
+                const tName = c.dataset.tool || '';
+                c.innerHTML = `${GEAR_SVG}<span>${esc(tName)}</span>`;
+              });
+            }
+            scheduleSmooth();
+          }
+          const now = performance.now();
+          if (now - lastTpsAt >= 250) {
+            lastTpsAt = now;
+            const secs = Math.max(0.05, (now - started) / 1000);
+            tpsPill.textContent = `${(tokenCount / secs).toFixed(1)} tok/s`;
+          }
         } else if (ev.type === 'done') {
+          if (!pinAnimDone) {
+            pendingDoneEv = ev;
+            continue;
+          }
           stopThinking();
           streamDone = true;
           stopSmooth();
@@ -960,8 +1121,6 @@ async function shutdownServer() {
   const headerEl = document.querySelector('header');
   const mainEl = document.querySelector('.main');
   const chatWrapEl = document.querySelector('.chat-wrap');
-  const compassEl = document.getElementById('compassBar');
-  const msgEl = document.getElementById('messages');
   let viewportTimer = null;
   let vvRafId = null;
   let lastViewportKey = '';
@@ -975,17 +1134,29 @@ async function shutdownServer() {
     if (window.scrollY !== 0 || window.scrollX !== 0) window.scrollTo(0, 0);
   }
 
-  // Android (Chrome/Firefox) sudah mengubah tinggi layout sendiri lewat
-  // interactive-widget=resizes-content. Tinggi piksel dari JS selalu telat
-  // beberapa frame sehingga kotak input melompat, jadi serahkan ke CSS.
+  // Android (Chrome/WebView) sudah mengubah tinggi layout sendiri lewat interactive-widget=resizes-content.
   const nativeResize = /Android/.test(navigator.userAgent) && /Chrome|Firefox/.test(navigator.userAgent);
 
+  let lastOffsetTop = -1;
   function updateVisualViewport() {
     if (nativeResize) {
+      const vv = window.visualViewport;
+      const offsetTop = vv ? Math.max(0, Math.round(vv.offsetTop)) : 0;
+      if (offsetTop !== lastOffsetTop) {
+        lastOffsetTop = offsetTop;
+        document.documentElement.style.setProperty('--app-top', `${offsetTop}px`);
+        if (document.body) {
+          const _app = document.getElementById('app'); if (_app) _app.style.top = `${offsetTop}px`;
+        }
+      }
       if (spaceTimer !== null) window.clearTimeout(spaceTimer);
       spaceTimer = window.setTimeout(() => {
         spaceTimer = null;
-        if (typeof updateTurnBottomSpace === 'function') updateTurnBottomSpace();
+        if (typeof pinUntil !== 'undefined' && performance.now() < pinUntil && lastUserEl && !userInterruptedPin) {
+          if (pinScrollRaf === null) pinUserBubbleToTop(lastUserEl, true);
+        } else if (typeof updateTurnBottomSpace === 'function') {
+          updateTurnBottomSpace();
+        }
       }, 150);
       lockOuterScroll();
       return;
@@ -1003,7 +1174,7 @@ async function shutdownServer() {
     document.documentElement.style.setProperty('--app-height', `${height}px`);
     document.documentElement.style.setProperty('--app-top', `${offsetTop}px`);
     if (document.body) {
-      document.body.style.top = `${offsetTop}px`;
+      const _app = document.getElementById('app'); if (_app) _app.style.top = `${offsetTop}px`;
       document.body.style.height = `${height}px`;
     }
     if (mainEl) {
@@ -1017,11 +1188,14 @@ async function shutdownServer() {
         chatWrapEl.style.flex = '1 1 auto';
       }
     }
-    // Hitung ulang ruang bawah sekali saja, setelah animasi keyboard selesai.
     if (spaceTimer !== null) window.clearTimeout(spaceTimer);
     spaceTimer = window.setTimeout(() => {
       spaceTimer = null;
-      if (typeof updateTurnBottomSpace === 'function') updateTurnBottomSpace();
+      if (typeof pinUntil !== 'undefined' && performance.now() < pinUntil && lastUserEl && !userInterruptedPin) {
+        if (pinScrollRaf === null) pinUserBubbleToTop(lastUserEl, true);
+      } else if (typeof updateTurnBottomSpace === 'function') {
+        updateTurnBottomSpace();
+      }
     }, 150);
     lockOuterScroll();
   }
@@ -1047,8 +1221,8 @@ async function shutdownServer() {
   if (mainEl) mainEl.addEventListener('scroll', lockOuterScroll, { passive: true });
   if (chatWrapEl) chatWrapEl.addEventListener('scroll', lockOuterScroll, { passive: true });
   if (window.visualViewport) {
-    window.visualViewport.addEventListener('resize', requestViewportUpdate);
-    window.visualViewport.addEventListener('scroll', requestViewportUpdate);
+    window.visualViewport.addEventListener('resize', updateVisualViewport);
+    window.visualViewport.addEventListener('scroll', updateVisualViewport);
   }
   window.addEventListener('resize', requestViewportUpdate);
   window.addEventListener('scroll', lockOuterScroll, { passive: true });
@@ -1059,7 +1233,6 @@ async function shutdownServer() {
   updateVisualViewport();
   window.__solusSyncViewport = updateVisualViewport;
 })();
-
 
 function renderAttachStrip() {
   const strip = document.getElementById('attachStrip');

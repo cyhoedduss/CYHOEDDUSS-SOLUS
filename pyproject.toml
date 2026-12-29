@@ -9,7 +9,6 @@ description = "CYHOEDDUSS-SOLUS — Modular offline AI assistant for Android Ter
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["prompt_toolkit>=3.0"]
-dependencies = []
 
 [project.optional-dependencies]
 litert = ["litert-lm>=0.21.0"]
