@@ -795,15 +795,16 @@ async function sendOrStop() {
       rafId = null;
     }
   };
-  // Gambar maksimal ~8x per detik: GPU yang sama sedang dipakai model.
+  // Efek mengetik ~25x per detik: halus, tanpa menggambar tiap frame.
   const renderSmoothFrame = () => {
     rafId = null;
-    if (streamDone || !outText || outText.length === shownLen) return;
-    shownLen = outText.length;
-    renderIncremental(outText, true);
+    if (streamDone || outText.length <= shownLen) return;
+    shownLen += Math.max(1, Math.ceil((outText.length - shownLen) / 6));
+    renderIncremental(outText.slice(0, shownLen), true);
+    if (shownLen < outText.length) scheduleSmooth();
   };
   const scheduleSmooth = () => {
-    if (rafId === null) rafId = window.setTimeout(renderSmoothFrame, 120);
+    if (rafId === null) rafId = window.setTimeout(renderSmoothFrame, 40);
   };
   let toolStrip = null;
   const usedTools = new Set();
