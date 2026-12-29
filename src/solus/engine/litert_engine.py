@@ -85,6 +85,7 @@ class LiteRTEngine(BaseEngine):
         self._models_cache_ts: float = 0.0
         self._active_conv: Any = None
         self._active_conv_sig: tuple[Any, ...] | None = None
+        self._inflight_conv: Any = None
 
     def _import_sdk(self) -> Any:
         try:
@@ -228,6 +229,19 @@ class LiteRTEngine(BaseEngine):
             self._active_conv = None
             self._active_conv_sig = None
 
+    def cancel_active(self) -> None:
+        with self._lock:
+            conv = self._inflight_conv or self._active_conv
+            self._active_conv = None
+            self._active_conv_sig = None
+        if conv is not None:
+            cancel_fn = getattr(conv, "cancel_process", None)
+            if callable(cancel_fn):
+                try:
+                    cancel_fn()
+                except Exception:
+                    pass
+
     def unload(self) -> None:
         with self._lock:
             self._active_conv = None
@@ -339,6 +353,8 @@ class LiteRTEngine(BaseEngine):
                 message_input = prompt_text
         t0 = time.perf_counter()
         emitted = 0
+        with self._lock:
+            self._inflight_conv = conv
         try:
             if hasattr(conv, "send_message_async"):
                 try:
@@ -347,7 +363,7 @@ class LiteRTEngine(BaseEngine):
                     stream = conv.send_message_async(message_input)
                 for chunk in stream:
                     if cancel_check and cancel_check():
-                        self.reset_conversation()
+                        self.cancel_active()
                         break
                     text = _extract_text(chunk)
                     if text:
@@ -369,4 +385,7 @@ class LiteRTEngine(BaseEngine):
             print(f"[SOLUS] Error saat inferensi: {exc}", flush=True)
             raise
         finally:
+            with self._lock:
+                if self._inflight_conv is conv:
+                    self._inflight_conv = None
             print(f"[SOLUS] Selesai ({emitted} karakter dalam {time.perf_counter() - t0:.1f}s).", flush=True)

@@ -536,15 +536,15 @@ async function renderModelsTab(body) {
       <div>
         <label class="field-label">Mode Vision</label>
         <select id="setVision">
-          <option value="1" ${st.vision_enabled !== false ? 'selected' : ''}>Aktif</option>
-          <option value="0" ${st.vision_enabled === false ? 'selected' : ''}>Nonaktif (hemat RAM)</option>
+          <option value="1" ${st.vision_enabled === true ? 'selected' : ''}>Aktif</option>
+          <option value="0" ${st.vision_enabled !== true ? 'selected' : ''}>Nonaktif (hemat RAM)</option>
         </select>
       </div>
       <div>
         <label class="field-label">Tool Calling</label>
         <select id="setTools">
-          <option value="1" ${st.tools_enabled !== false ? 'selected' : ''}>Aktif</option>
-          <option value="0" ${st.tools_enabled === false ? 'selected' : ''}>Nonaktif (prefill cepat)</option>
+          <option value="1" ${st.tools_enabled === true ? 'selected' : ''}>Aktif</option>
+          <option value="0" ${st.tools_enabled !== true ? 'selected' : ''}>Nonaktif (prefill cepat)</option>
         </select>
       </div>
     </div>

@@ -88,6 +88,12 @@ class SolusApp:
 
     def request_cancel(self) -> None:
         self._cancel_event.set()
+        cancel_fn = getattr(self.engine, "cancel_active", None)
+        if callable(cancel_fn):
+            try:
+                cancel_fn()
+            except Exception:
+                pass
 
     def close(self) -> None:
         with self._lock:
