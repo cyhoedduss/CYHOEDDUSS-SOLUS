@@ -7,6 +7,9 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator
 
 
+VISION_IGNORED_NOTE = "[Catatan: Mode Vision nonaktif, gambar diabaikan. Aktifkan dengan /vision on atau di tab Model.]\n\n"
+
+
 @dataclass
 class EngineStatus:
     online: bool

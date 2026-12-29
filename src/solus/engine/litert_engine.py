@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import importlib
 import threading
 import time
@@ -9,7 +10,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from solus.config import RuntimeSettings, SolusConfig, discover_litert_models
-from solus.engine.base import BaseEngine, EngineStatus
+from solus.engine.base import VISION_IGNORED_NOTE, BaseEngine, EngineStatus
 from solus.tools.events import emit_tool_event
 
 
@@ -252,6 +253,29 @@ class LiteRTEngine(BaseEngine):
         kept.reverse()
         return kept
 
+    @staticmethod
+    def _tools_overhead(tools: list[Callable[..., Any]] | None) -> int:
+        """Perkiraan karakter definisi tool di prompt."""
+        return sum(
+            len(getattr(t, "__name__", "")) + len(getattr(t, "__doc__", "") or "") + 100
+            for t in tools or []
+        )
+
+    def _count_tool(self, func: Callable[..., Any], budget: int) -> Callable[..., Any]:
+        """Hitung hasil tool ke konteks dan potong teks yang terlalu panjang."""
+        limit = max(500, budget // 3)
+
+        @functools.wraps(func)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            result = func(*args, **kwargs)
+            if isinstance(result, str) and len(result) > limit:
+                result = result[:limit] + " …(dipotong)"
+            with self._lock:
+                self._active_conv_chars += len(str(result))
+            return result
+
+        return wrapper
+
     def reset_conversation(self) -> None:
         with self._lock:
             self._active_conv = None
@@ -349,6 +373,7 @@ class LiteRTEngine(BaseEngine):
                 if self._active_conv is not None and self._active_conv_sig == conv_sig:
                     if self._active_conv_chars + len(prompt_text) <= budget:
                         conv = self._active_conv
+                        self._active_conv_chars += len(prompt_text)
                     else:
                         print(
                             f"[SOLUS] Konteks conv ({self._active_conv_chars} + {len(prompt_text)} > {budget}) — reset & potong riwayat.",
@@ -359,7 +384,10 @@ class LiteRTEngine(BaseEngine):
                         self._active_conv_chars = 0
 
         if conv is None:
-            trimmed_prior = self._trim_prior_history(prior, len(system_joined), len(prompt_text), budget)
+            tool_chars = self._tools_overhead(tools)
+            trimmed_prior = self._trim_prior_history(
+                prior, len(system_joined) + tool_chars, len(prompt_text), budget
+            )
             conv_kwargs: dict[str, Any] = {}
             init_messages: list[dict[str, str]] = []
             if system_joined:
@@ -369,7 +397,7 @@ class LiteRTEngine(BaseEngine):
                 conv_kwargs["messages"] = init_messages
 
             if tools:
-                conv_kwargs["tools"] = tools
+                conv_kwargs["tools"] = [self._count_tool(t, budget) for t in tools]
                 conv_kwargs["automatic_tool_calling"] = True
             if has_images:
                 conv_kwargs["visual_token_budget"] = 140
@@ -389,13 +417,14 @@ class LiteRTEngine(BaseEngine):
                     self._active_conv_sig = conv_sig
                     self._active_conv_chars = (
                         len(system_joined)
+                        + tool_chars
                         + sum(len(m.get("content") or "") for m in trimmed_prior)
                         + len(prompt_text)
                     )
 
         message_input: Any = prompt_text
         if vision_ignored:
-            yield "[Catatan: Mode Vision nonaktif, gambar diabaikan. Aktifkan dengan /vision on atau di tab Model.]\n\n"
+            yield VISION_IGNORED_NOTE
         if valid_images:
             emit_tool_event("vision", "Menganalisis gambar...")
             try:

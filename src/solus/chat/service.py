@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Callable, Iterator
 
 from solus.config import RuntimeSettings, SolusConfig
-from solus.engine.base import BaseEngine
+from solus.engine.base import VISION_IGNORED_NOTE, BaseEngine
 from solus.memory.store import SolusStore
 from solus.tools import get_default_tools
 
@@ -130,7 +130,7 @@ class ChatService:
                     buf.append(delta)
                     yield delta
             finally:
-                full = "".join(buf).strip()
+                full = "".join(buf).replace(VISION_IGNORED_NOTE, "").strip()
                 if extra_assistant_suffix:
                     suffix = (extra_assistant_suffix() or "").strip()
                     if suffix:
