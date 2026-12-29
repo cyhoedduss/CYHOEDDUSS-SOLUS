@@ -32,9 +32,12 @@ class FakeEngineInstance:
         self.model_path = model_path
         self.kwargs = kwargs
         self.closed = False
+        self.created_convs = []
 
     def create_conversation(self, **kwargs):
-        return FakeConversation(kwargs.get("messages"))
+        conv = FakeConversation(kwargs.get("messages"))
+        self.created_convs.append(conv)
+        return conv
 
     def close(self):
         self.closed = True
@@ -102,6 +105,122 @@ class TestEngineAndConfig(unittest.TestCase):
                 self.assertEqual("".join(chunks), "Halo Partner (tes)")
                 engine.unload()
                 self.assertIsNone(engine._engine)
+
+
+    def test_vision_off_ignores_images_and_notifies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            cfg = SolusConfig(base_dir=base)
+            cfg.ensure_dirs()
+            model_file = cfg.models_dir / "gemma-4-E2B-it.litertlm"
+            model_file.write_bytes(b"fake-model")
+            img_file = base / "foto.png"
+            img_file.write_bytes(b"fake-png")
+
+            st = RuntimeSettings(engine="litert", model_path=str(model_file), vision_enabled=False)
+            engine = LiteRTEngine(cfg, st)
+            with mock.patch("solus.engine.litert_engine.importlib.import_module", return_value=FakeSDK):
+                out = "".join(
+                    engine.stream_chat(
+                        [{"role": "user", "content": "apa isi foto ini?"}],
+                        images=[str(img_file)],
+                        session_id="s-vis",
+                    )
+                )
+            self.assertIn("Vision nonaktif", out)
+            self.assertIn("diabaikan", out)
+            self.assertNotIn("vision_backend", engine._engine.kwargs)
+            self.assertNotIn("max_num_images", engine._engine.kwargs)
+            self.assertIn("apa isi foto ini?", out)
+
+    def test_active_conv_resets_and_trims_when_over_budget(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            cfg = SolusConfig(base_dir=base)
+            cfg.ensure_dirs()
+            model_file = cfg.models_dir / "gemma-4-E2B-it.litertlm"
+            model_file.write_bytes(b"fake-model")
+
+            st = RuntimeSettings(
+                engine="litert",
+                model_path=str(model_file),
+                max_num_tokens=4096,
+                max_tokens=512,
+                vision_enabled=False,
+            )
+            engine = LiteRTEngine(cfg, st)
+            with mock.patch("solus.engine.litert_engine.importlib.import_module", return_value=FakeSDK):
+                list(engine.stream_chat(
+                    [{"role": "system", "content": "SYS"}, {"role": "user", "content": "halo"}],
+                    max_tokens=512,
+                    session_id="s-ctx",
+                ))
+                self.assertEqual(len(engine._engine.created_convs), 1)
+                first_conv = engine._active_conv
+
+                list(engine.stream_chat(
+                    [{"role": "system", "content": "SYS"}, {"role": "user", "content": "halo"}, {"role": "assistant", "content": "ok"}, {"role": "user", "content": "lanjut"}],
+                    max_tokens=512,
+                    session_id="s-ctx",
+                ))
+                self.assertEqual(len(engine._engine.created_convs), 1)
+                self.assertIs(engine._active_conv, first_conv)
+
+                old_msg = "LAMA_" + ("x" * 3500)
+                mid_msg = "TENGAH_" + ("y" * 2000)
+                new_msg = "BARU_" + ("z" * 400)
+                engine._active_conv_chars = engine._conv_char_budget(512)
+                list(engine.stream_chat(
+                    [
+                        {"role": "system", "content": "SYS"},
+                        {"role": "user", "content": old_msg},
+                        {"role": "assistant", "content": mid_msg},
+                        {"role": "user", "content": new_msg},
+                        {"role": "user", "content": "pertanyaan terakhir"},
+                    ],
+                    max_tokens=512,
+                    session_id="s-ctx",
+                ))
+                self.assertEqual(len(engine._engine.created_convs), 2)
+                rebuilt_msgs = engine._engine.created_convs[1].messages
+                contents = [m["content"] for m in rebuilt_msgs]
+                self.assertEqual(contents[0], "SYS")
+                self.assertIn(new_msg, contents)
+                self.assertNotIn(old_msg, contents)
+                self.assertLessEqual(engine._active_conv_chars, engine._conv_char_budget(512))
+
+    def test_cli_vision_and_tool_slash_commands(self):
+        from solus.ui.commands import handle_slash_command
+
+        class DummyApp:
+            def __init__(self):
+                self.settings = RuntimeSettings(vision_enabled=False, tools_enabled=False)
+                self.patches = []
+
+            def apply_settings(self, patch):
+                self.patches.append(patch)
+                for k, v in patch.items():
+                    setattr(self.settings, k, v)
+                return self.settings
+
+        app = DummyApp()
+        r = handle_slash_command("/vision", app, "s1")
+        self.assertTrue(r.handled)
+        self.assertIn("OFF", r.output)
+        r = handle_slash_command("/vision on", app, "s1")
+        self.assertTrue(app.settings.vision_enabled)
+        self.assertIn("ON", r.output)
+        r = handle_slash_command("/vision off", app, "s1")
+        self.assertFalse(app.settings.vision_enabled)
+
+        r = handle_slash_command("/tool", app, "s1")
+        self.assertTrue(r.handled)
+        self.assertIn("OFF", r.output)
+        r = handle_slash_command("/tool on", app, "s1")
+        self.assertTrue(app.settings.tools_enabled)
+        self.assertIn("ON", r.output)
+        r = handle_slash_command("/tool off", app, "s1")
+        self.assertFalse(app.settings.tools_enabled)
 
 
 if __name__ == "__main__":

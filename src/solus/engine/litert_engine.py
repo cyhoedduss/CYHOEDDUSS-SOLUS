@@ -86,6 +86,7 @@ class LiteRTEngine(BaseEngine):
         self._active_conv: Any = None
         self._active_conv_sig: tuple[Any, ...] | None = None
         self._inflight_conv: Any = None
+        self._active_conv_chars: int = 0
 
     def _import_sdk(self) -> Any:
         try:
@@ -224,16 +225,45 @@ class LiteRTEngine(BaseEngine):
             )
             return self.status()
 
+    def _conv_char_budget(self, max_tokens: int) -> int:
+        ctx_tokens = max(512, int(self.settings.max_num_tokens or 4096))
+        out_tokens = max(64, int(max_tokens or self.settings.max_tokens or 512))
+        usable_tokens = max(256, ctx_tokens - out_tokens - 256)
+        return max(1024, usable_tokens * 2)
+
+    @staticmethod
+    def _trim_prior_history(
+        prior: list[dict[str, str]],
+        system_len: int,
+        prompt_len: int,
+        budget: int,
+    ) -> list[dict[str, str]]:
+        # Sisakan ~25% ruang untuk giliran berikutnya
+        target = int(budget * 0.75)
+        avail = max(0, target - system_len - prompt_len)
+        kept: list[dict[str, str]] = []
+        used = 0
+        for msg in reversed(prior):
+            size = len(msg.get("content") or "")
+            if used + size > avail:
+                break
+            kept.append(msg)
+            used += size
+        kept.reverse()
+        return kept
+
     def reset_conversation(self) -> None:
         with self._lock:
             self._active_conv = None
             self._active_conv_sig = None
+            self._active_conv_chars = 0
 
     def cancel_active(self) -> None:
         with self._lock:
             conv = self._inflight_conv or self._active_conv
             self._active_conv = None
             self._active_conv_sig = None
+            self._active_conv_chars = 0
         if conv is not None:
             cancel_fn = getattr(conv, "cancel_process", None)
             if callable(cancel_fn):
@@ -246,6 +276,7 @@ class LiteRTEngine(BaseEngine):
         with self._lock:
             self._active_conv = None
             self._active_conv_sig = None
+            self._active_conv_chars = 0
             if self._engine is not None:
                 close_fn = getattr(self._engine, "close", None) or getattr(self._engine, "__exit__", None)
                 if callable(close_fn):
@@ -297,21 +328,43 @@ class LiteRTEngine(BaseEngine):
         last_user = history[-1]
         prior = history[:-1]
 
+        prompt_text = last_user["content"]
+        requested_images = [img for img in (images or []) if img and Path(img).is_file()]
+        vision_ignored = False
+        if requested_images and not self.settings.vision_enabled:
+            valid_images = []
+            vision_ignored = True
+            emit_tool_event("vision", "Vision nonaktif — gambar diabaikan", "done")
+            print("[SOLUS] Vision nonaktif: gambar diabaikan.", flush=True)
+        else:
+            valid_images = requested_images
+
         system_joined = "\n\n".join(system_parts)
-        has_images = bool(images) and self.settings.vision_enabled
+        has_images = bool(valid_images)
+        budget = self._conv_char_budget(max_tokens)
         conv_sig = (session_id, system_joined, bool(tools), has_images) if session_id else None
         conv = None
         if conv_sig is not None:
             with self._lock:
                 if self._active_conv is not None and self._active_conv_sig == conv_sig:
-                    conv = self._active_conv
+                    if self._active_conv_chars + len(prompt_text) <= budget:
+                        conv = self._active_conv
+                    else:
+                        print(
+                            f"[SOLUS] Konteks conv ({self._active_conv_chars} + {len(prompt_text)} > {budget}) — reset & potong riwayat.",
+                            flush=True,
+                        )
+                        self._active_conv = None
+                        self._active_conv_sig = None
+                        self._active_conv_chars = 0
 
         if conv is None:
+            trimmed_prior = self._trim_prior_history(prior, len(system_joined), len(prompt_text), budget)
             conv_kwargs: dict[str, Any] = {}
             init_messages: list[dict[str, str]] = []
             if system_joined:
                 init_messages.append({"role": "system", "content": system_joined})
-            init_messages.extend(prior)
+            init_messages.extend(trimmed_prior)
             if init_messages:
                 conv_kwargs["messages"] = init_messages
 
@@ -334,10 +387,15 @@ class LiteRTEngine(BaseEngine):
                 with self._lock:
                     self._active_conv = conv
                     self._active_conv_sig = conv_sig
+                    self._active_conv_chars = (
+                        len(system_joined)
+                        + sum(len(m.get("content") or "") for m in trimmed_prior)
+                        + len(prompt_text)
+                    )
 
-        prompt_text = last_user["content"]
-        valid_images = [img for img in (images or []) if img and Path(img).is_file()]
         message_input: Any = prompt_text
+        if vision_ignored:
+            yield "[Catatan: Mode Vision nonaktif, gambar diabaikan. Aktifkan dengan /vision on atau di tab Model.]\n\n"
         if valid_images:
             emit_tool_event("vision", "Menganalisis gambar...")
             try:
@@ -388,4 +446,6 @@ class LiteRTEngine(BaseEngine):
             with self._lock:
                 if self._inflight_conv is conv:
                     self._inflight_conv = None
+                if self._active_conv is conv:
+                    self._active_conv_chars += emitted
             print(f"[SOLUS] Selesai ({emitted} karakter dalam {time.perf_counter() - t0:.1f}s).", flush=True)

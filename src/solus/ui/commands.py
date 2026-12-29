@@ -29,7 +29,9 @@ COMMAND_SPECS: tuple[tuple[str, str, str, str], ...] = (
     ("Model & Tools", "/model", "/model", "List available .litertlm models"),
     ("Model & Tools", "/backend", "/backend <gpu|cpu>", "Switch backend and reload model"),
     ("Model & Tools", "/file", "/file <path> [ask]", "Attach a text file or image"),
-    ("Model & Tools", "/tools", "/tools", "List active native tools"),
+    ("Model & Tools", "/vision", "/vision [on|off]", "Toggle image vision mode"),
+    ("Model & Tools", "/tool", "/tool [on|off]", "Toggle native tool calling"),
+    ("Model & Tools", "/tools", "/tools [on|off]", "List or toggle native tools"),
     ("System", "/status", "/status", "Show engine, backend, and session status"),
     ("System", "/help", "/help", "Show complete command list"),
     ("System", "/back", "/back", "Return to main menu"),
@@ -115,15 +117,19 @@ def _format_status(app: Any, session_id: str, *, color: bool = False) -> str:
     sess = app.store.get_session(session_id)
     loaded = bool(st.extra.get("loaded"))
     tools_count = len(available_tools(include_memory=True, include_files=True))
+    vision_on = bool(getattr(app.settings, "vision_enabled", False))
+    tools_on = bool(getattr(app.settings, "tools_enabled", False))
 
     if color:
         online_val = f"{_GREEN}● ONLINE{_RESET}" if st.online else f"{_RED}● OFFLINE{_RESET}"
         load_val = f"{_GREEN}loaded{_RESET}" if loaded else f"{_AMBER}unloaded{_RESET}"
-        tools_val = f"{_GREEN}{tools_count} active{_RESET}"
+        vision_val = f"{_GREEN}ON{_RESET}" if vision_on else f"{_MUTED}OFF{_RESET}"
+        tools_val = f"{_GREEN}ON ({tools_count}){_RESET}" if tools_on else f"{_MUTED}OFF ({tools_count} available){_RESET}"
     else:
         online_val = "● ONLINE" if st.online else "● OFFLINE"
         load_val = "loaded" if loaded else "unloaded"
-        tools_val = f"{tools_count} active"
+        vision_val = "ON" if vision_on else "OFF"
+        tools_val = f"ON ({tools_count})" if tools_on else f"OFF ({tools_count} available)"
 
     model_name = st.model or "-"
     rows = [
@@ -132,6 +138,7 @@ def _format_status(app: Any, session_id: str, *, color: bool = False) -> str:
         ("Backend", str(st.backend or app.settings.backend).upper()),
         ("Model", f"{model_name} ({load_val})"),
         ("Session", str(sess["title"] if sess else "-")),
+        ("Vision", vision_val),
         ("Tools", tools_val),
         ("Outputs", str(app.config.outputs_dir)),
     ]
@@ -270,11 +277,42 @@ def handle_slash_command(
         except Exception as exc:
             return CommandResult(handled=True, output=f"Backend set to {choice.upper()}, load failed: {exc}")
 
-    if cmd == "/tools":
+    if cmd == "/vision":
+        choice = arg.lower()
+        if not choice:
+            state = "ON" if getattr(app.settings, "vision_enabled", False) else "OFF"
+            return CommandResult(handled=True, output=f"Vision mode: {state}. Usage: /vision on|off")
+        if choice not in ("on", "off"):
+            return CommandResult(handled=True, output="Usage: /vision on|off")
+        enabled = choice == "on"
+        app.apply_settings({"vision_enabled": enabled})
+        msg = (
+            "Vision mode: ON (model akan dimuat ulang saat pesan berikutnya)."
+            if enabled
+            else "Vision mode: OFF (hemat RAM, gambar diabaikan)."
+        )
+        return CommandResult(handled=True, output=msg)
+
+    if cmd in ("/tool", "/tools"):
+        choice = arg.lower()
+        if choice in ("on", "off"):
+            enabled = choice == "on"
+            app.apply_settings({"tools_enabled": enabled})
+            msg = (
+                "Tool calling: ON (alat aktif pada giliran berikutnya)."
+                if enabled
+                else "Tool calling: OFF (prefill lebih cepat)."
+            )
+            return CommandResult(handled=True, output=msg)
+        if choice and cmd == "/tool":
+            return CommandResult(handled=True, output="Usage: /tool on|off")
+        state = "ON" if getattr(app.settings, "tools_enabled", False) else "OFF"
         names = available_tools(include_memory=True, include_files=True)
-        lines = [f"Active tools ({len(names)}):"]
+        lines = [f"Tool calling: {state} ({len(names)} tools):"]
         for name in names:
             lines.append(f"  - {name}")
+        if cmd == "/tool":
+            lines.append("Usage: /tool on|off")
         return CommandResult(handled=True, output="\n".join(lines))
 
     if cmd == "/status":
