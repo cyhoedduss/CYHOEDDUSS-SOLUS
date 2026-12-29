@@ -1,13 +1,23 @@
-"""Full-screen Curses Terminal UI for CYHOEDDUSS-SOLUS styled after CYHOEDDUSS-MNEMOS."""
+"""Full-screen Curses Terminal UI for CYHOEDDUSS-SOLUS adapted from MNEMOS Hermes UI.
+
+Adapts CYHOEDDUSS-MNEMOS's Hermes Classic CLI visual design (centered ``✦ ◈ ✦`` header,
+``── model · online ──`` turn dividers, ``● `` user prompt, boxed ``╭─ ... ─╮`` / ``╰───╯``
+streaming responses, italic plain-text ``thinking`` bronze→gold→cream shimmer with zero
+braille spinner glyphs, pinned status bar, toggleable ``[TAB]`` tool execution drawer, and
+dual horizontal composer rules) onto zero-dependency stdlib ``curses`` with Termux-safe
+``fd 2``-only silencing and dirty-only redraws.
+"""
 
 from __future__ import annotations
 
 import curses
+import io
 import os
 import re
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from typing import Any
 
 from solus import __version__
@@ -17,12 +27,8 @@ from solus.ui.commands import (
     complete_slash_commands,
     handle_slash_command,
 )
-from contextlib import contextmanager
-import io
-import math
 from solus.ui.loader import play_star_wave_loader, silence_native_stdio
 
-SPINNER_FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
 _ANSI_RE = re.compile(r"\x1b\[([0-9;]*)m")
 
 # Style IDs
@@ -35,8 +41,11 @@ _S_DIVIDER = 5
 _S_MUTED = 6
 _S_RED = 7
 _S_DIM = 8
-
-
+_S_CREAM_ITALIC = 9
+_S_GOLD_ITALIC = 10
+_S_BRONZE_ITALIC = 11
+_S_TEAL = 12
+_S_TEAL_BOLD = 13
 
 
 @contextmanager
@@ -80,14 +89,28 @@ def _clear_term_scrollback() -> None:
         sys.stdout.flush()
 
 
+def _format_elapsed(seconds: float) -> str:
+    sec = max(0.0, float(seconds))
+    if sec < 60:
+        return f"{sec:.1f}s"
+    mins = int(sec // 60)
+    rem = int(sec % 60)
+    return f"{mins}m{rem:02d}s"
+
+
 def _init_colors() -> dict[int, int]:
-    """Initialize 256-color obsidian-gold pairs with safe 16-color fallback."""
-    styles: dict[int, int] = {i: curses.A_NORMAL for i in range(9)}
+    """Initialize 256-color Hermes obsidian-gold pairs with safe 16-color fallback."""
+    styles: dict[int, int] = {i: curses.A_NORMAL for i in range(14)}
+    italic_attr = getattr(curses, "A_ITALIC", curses.A_NORMAL)
     if not curses.has_colors():
         styles[_S_GOLD_BOLD] = curses.A_BOLD
         styles[_S_AMBER] = curses.A_BOLD
         styles[_S_GREEN] = curses.A_BOLD
         styles[_S_DIM] = curses.A_DIM
+        styles[_S_CREAM_ITALIC] = curses.A_BOLD | italic_attr
+        styles[_S_GOLD_ITALIC] = italic_attr
+        styles[_S_BRONZE_ITALIC] = curses.A_DIM | italic_attr
+        styles[_S_TEAL_BOLD] = curses.A_BOLD
         return styles
 
     curses.start_color()
@@ -98,12 +121,14 @@ def _init_colors() -> dict[int, int]:
         bg = curses.COLOR_BLACK
 
     if curses.COLORS >= 256:
-        curses.init_pair(1, 220, bg)  # gold
-        curses.init_pair(2, 214, bg)  # amber
-        curses.init_pair(3, 114, bg)  # sage green
-        curses.init_pair(4, 94, bg)   # dark gold divider
-        curses.init_pair(5, 245, bg)  # muted gray
-        curses.init_pair(6, 203, bg)  # soft red
+        curses.init_pair(1, 220, bg)  # bright gold
+        curses.init_pair(2, 172, bg)  # bronze / amber
+        curses.init_pair(3, 108, bg)  # emerald / sage green
+        curses.init_pair(4, 94, bg)   # dark bronze border
+        curses.init_pair(5, 244, bg)  # muted gray
+        curses.init_pair(6, 167, bg)  # soft red
+        curses.init_pair(7, 229, bg)  # cream shimmer peak
+        curses.init_pair(8, 73, bg)   # teal tool detail
     else:
         curses.init_pair(1, curses.COLOR_YELLOW, bg)
         curses.init_pair(2, curses.COLOR_YELLOW, bg)
@@ -111,6 +136,8 @@ def _init_colors() -> dict[int, int]:
         curses.init_pair(4, curses.COLOR_YELLOW, bg)
         curses.init_pair(5, curses.COLOR_WHITE, bg)
         curses.init_pair(6, curses.COLOR_RED, bg)
+        curses.init_pair(7, curses.COLOR_YELLOW, bg)
+        curses.init_pair(8, curses.COLOR_CYAN, bg)
 
     styles[_S_DEFAULT] = curses.A_NORMAL
     styles[_S_GOLD] = curses.color_pair(1)
@@ -121,6 +148,11 @@ def _init_colors() -> dict[int, int]:
     styles[_S_MUTED] = curses.color_pair(5)
     styles[_S_RED] = curses.color_pair(6) | curses.A_BOLD
     styles[_S_DIM] = curses.color_pair(5) | curses.A_DIM
+    styles[_S_CREAM_ITALIC] = curses.color_pair(7) | curses.A_BOLD | italic_attr
+    styles[_S_GOLD_ITALIC] = curses.color_pair(1) | italic_attr
+    styles[_S_BRONZE_ITALIC] = curses.color_pair(2) | italic_attr
+    styles[_S_TEAL] = curses.color_pair(8)
+    styles[_S_TEAL_BOLD] = curses.color_pair(8) | curses.A_BOLD
     return styles
 
 
@@ -137,13 +169,15 @@ def parse_ansi_segments(text: str) -> list[tuple[str, int]]:
             style = _S_DEFAULT
         elif "220" in code_str:
             style = _S_GOLD_BOLD if code_str.startswith("1;") else _S_GOLD
-        elif "214" in code_str:
+        elif "214" in code_str or "172" in code_str:
             style = _S_AMBER
-        elif "114" in code_str:
+        elif "114" in code_str or "108" in code_str:
             style = _S_GREEN
-        elif "203" in code_str:
+        elif "203" in code_str or "167" in code_str:
             style = _S_RED
-        elif "245" in code_str:
+        elif "73" in code_str:
+            style = _S_TEAL
+        elif "245" in code_str or "244" in code_str:
             style = _S_MUTED
         elif "94" in code_str:
             style = _S_DIVIDER
@@ -156,7 +190,7 @@ def parse_ansi_segments(text: str) -> list[tuple[str, int]]:
 
 
 def tokenize_markdown_line(line: str) -> list[tuple[str, int]]:
-    """Tokenize a single Markdown line into styled segments (amber lists, gold bold/code)."""
+    """Tokenize a single Markdown line into Hermes-styled segments."""
     segs: list[tuple[str, int]] = []
     rest = line
 
@@ -176,7 +210,7 @@ def tokenize_markdown_line(line: str) -> list[tuple[str, int]]:
             segs.append((m_bul.group(3), _S_DEFAULT))
             rest = m_bul.group(4)
 
-    pattern = re.compile(r"(\*\*[^*]+\*\*|`[^`]+`)")
+    pattern = re.compile(r"(\*\*[^*]+\*\*|`[^`]+`|\[\d+\])")
     pos = 0
     for m in pattern.finditer(rest):
         if m.start() > pos:
@@ -185,7 +219,9 @@ def tokenize_markdown_line(line: str) -> list[tuple[str, int]]:
         if tok.startswith("**") and tok.endswith("**"):
             segs.append((tok[2:-2], _S_GOLD_BOLD))
         elif tok.startswith("`") and tok.endswith("`"):
-            segs.append((tok[1:-1], _S_GOLD))
+            segs.append((tok[1:-1], _S_TEAL))
+        elif tok.startswith("[") and tok.endswith("]"):
+            segs.append((tok, _S_GOLD))
         pos = m.end()
     if pos < len(rest):
         segs.append((rest[pos:], _S_DEFAULT))
@@ -229,10 +265,12 @@ def _wrap_segments(segs: list[tuple[str, int]], width: int) -> list[list[tuple[s
     return lines
 
 
-def _model_divider_segments(label: str, width: int) -> list[tuple[str, int]]:
+def _centered_divider_segments(label: str, width: int) -> list[tuple[str, int]]:
     total = max(20, width)
-    text = f" {label} "
-    rem = max(4, total - len(text))
+    text = f" {label} " if label else ""
+    if len(text) >= total:
+        return [("─" * total, _S_DIVIDER)]
+    rem = total - len(text)
     left = rem // 2
     right = rem - left
     return [
@@ -242,7 +280,92 @@ def _model_divider_segments(label: str, width: int) -> list[tuple[str, int]]:
     ]
 
 
-def _draw_segments(win: Any, y: int, x: int, segs: list[tuple[str, int]], styles: dict[int, int], max_w: int) -> None:
+def _status_divider_segments(
+    model: str,
+    status: str,
+    width: int,
+    elapsed: float = 0.0,
+) -> list[tuple[str, int]]:
+    total = max(20, width)
+    st_low = (status or "online").lower()
+    s_style = _S_GREEN if st_low == "online" else _S_AMBER
+    suffix = f" · {_format_elapsed(elapsed)}" if elapsed > 0 else ""
+    plain = f" {model} · {st_low}{suffix} "
+    rem = max(0, total - 2 - len(plain))
+    return [
+        ("──", _S_DIVIDER),
+        (f" {model} ", _S_AMBER),
+        ("· ", _S_MUTED),
+        (st_low, s_style),
+        (f"{suffix} ", _S_MUTED),
+        ("─" * rem, _S_DIVIDER),
+    ]
+
+
+def _box_top_segments(label: str, width: int, right_note: str = "") -> list[tuple[str, int]]:
+    total = max(20, width)
+    title = f" {label.strip()} " if label.strip() else ""
+    note = f" {right_note.strip()} " if right_note.strip() else ""
+    if len(title) + len(note) + 4 >= total:
+        note = ""
+    fill = max(0, total - 3 - len(title) - len(note))
+    segs: list[tuple[str, int]] = [
+        ("╭─", _S_DIVIDER),
+        (title, _S_AMBER),
+        ("─" * fill, _S_DIVIDER),
+    ]
+    if note:
+        segs.append((note, _S_MUTED))
+    segs.append(("╮", _S_DIVIDER))
+    return segs
+
+
+def _box_bottom_segments(width: int) -> list[tuple[str, int]]:
+    total = max(20, width)
+    return [("╰" + ("─" * (total - 2)) + "╯", _S_DIVIDER)]
+
+
+def _box_line(inner: list[tuple[str, int]], width: int) -> list[tuple[str, int]]:
+    """Frame a single wrapped line inside Hermes ``│ ... │`` borders."""
+    total = max(20, width)
+    inner_max = max(8, total - 4)
+    used = sum(len(t) for t, _ in inner)
+    pad = max(0, inner_max - used)
+    out: list[tuple[str, int]] = [("│ ", _S_DIVIDER)]
+    out.extend(inner)
+    if pad > 0:
+        out.append((" " * pad, _S_DEFAULT))
+    out.append((" │", _S_DIVIDER))
+    return out
+
+
+def _shimmer_thinking_segments(text: str, step: int) -> list[tuple[str, int]]:
+    """Hermes italic plain-text shimmer wave (bronze → gold → cream, zero emojis/braille)."""
+    dots = "." * ((step // 3) % 4)
+    label = f"{text}{dots}"
+    phase = (step * 0.9) % (len(label) + 10) - 5
+    segs: list[tuple[str, int]] = []
+    for idx, ch in enumerate(label):
+        dist = abs(idx - phase)
+        t = max(0.0, 1.0 - dist / 4.5)
+        if t > 0.65:
+            style = _S_CREAM_ITALIC
+        elif t > 0.25:
+            style = _S_GOLD_ITALIC
+        else:
+            style = _S_BRONZE_ITALIC
+        segs.append((ch, style))
+    return segs
+
+
+def _draw_segments(
+    win: Any,
+    y: int,
+    x: int,
+    segs: list[tuple[str, int]],
+    styles: dict[int, int],
+    max_w: int,
+) -> None:
     cx = x
     for text, sid in segs:
         if cx >= max_w:
@@ -289,13 +412,18 @@ def _curses_main(stdscr: Any, app: Any) -> int:
     buf: list[str] = []
     pos = 0
     scroll_offset = 0
+    turn_count = 0
+    last_elapsed = 0.0
+    tool_details_open = False
+    tool_calls_last: list[dict[str, str]] = []
 
     gen_lock = threading.Lock()
     gen_active = False
     gen_stop = threading.Event()
     gen_started = 0.0
-    gen_status = "thinking..."
+    gen_status = "thinking"
     gen_tools: list[str] = []
+    gen_tool_records: list[dict[str, str]] = []
     gen_text = ""
     gen_shown_len = 0
     gen_model = app.engine.status().model or app.settings.engine or "solus"
@@ -303,182 +431,287 @@ def _curses_main(stdscr: Any, app: Any) -> int:
     gen_error = ""
     gen_done = False
 
+    def _short_model(name: str | None) -> str:
+        raw = str(name or app.settings.engine or "solus").strip()
+        if raw.endswith(".litertlm"):
+            raw = raw[: -len(".litertlm")]
+        return raw[:26] if len(raw) > 26 else raw
+
     def _build_visual_lines(width: int) -> list[list[tuple[str, int]]]:
         vlines: list[list[tuple[str, int]]] = []
         wrap_w = max(20, width - 1)
+        box_inner_w = max(12, wrap_w - 4)
         total_msgs = len(messages)
         for msg_i, msg in enumerate(messages):
             is_last = (msg_i == total_msgs - 1) and not gen_active
             kind = msg["kind"]
             if kind == "user":
-                segs = [("❯ ", _S_GOLD_BOLD), (msg["text"], _S_GOLD_BOLD)]
+                m_lbl = _short_model(msg.get("model") or gen_model)
+                vlines.append(_status_divider_segments(m_lbl, "online", wrap_w))
+                segs = [("● ", _S_GOLD_BOLD), (msg["text"], _S_GOLD_BOLD)]
                 vlines.extend(_wrap_segments(segs, wrap_w))
             elif kind == "divider":
-                vlines.append(_model_divider_segments(msg["label"], wrap_w))
+                vlines.append(_centered_divider_segments(msg["label"], wrap_w))
             elif kind == "raw":
                 for rline in msg["text"].splitlines():
                     vlines.extend(_wrap_segments(parse_ansi_segments(rline), wrap_w))
                 if msg.get("divider_after") and not is_last:
-                    vlines.append(_model_divider_segments(msg["divider_after"], wrap_w))
+                    vlines.append(_centered_divider_segments("✦ ◈ ✦", wrap_w))
             elif kind == "assistant":
-                m_lbl = msg.get("model") or "solus"
-                vlines.append([("─" * wrap_w, _S_DIVIDER)])
-                hdr = [("┃ ", _S_GREEN), (m_lbl, _S_GREEN)]
+                m_lbl = _short_model(msg.get("model") or "solus")
+                note_parts: list[str] = []
+                if msg.get("elapsed"):
+                    note_parts.append(_format_elapsed(msg["elapsed"]))
+                if msg.get("tps") is not None:
+                    note_parts.append(f"{msg['tps']:.1f} tok/s")
+                vlines.append(_box_top_segments(m_lbl, wrap_w, " · ".join(note_parts)))
                 tools = msg.get("tools") or []
                 if tools:
-                    hdr.append(("  · ", _S_MUTED))
-                    hdr.append((", ".join(tools), _S_GOLD))
-                vlines.append(hdr)
+                    tline = [("⚙ ", _S_TEAL), (", ".join(tools), _S_TEAL)]
+                    for wline in _wrap_segments(tline, box_inner_w):
+                        vlines.append(_box_line(wline, wrap_w))
                 for rline in (msg.get("text") or "").splitlines():
                     if not rline.strip():
-                        vlines.append([])
+                        vlines.append(_box_line([], wrap_w))
                     else:
-                        vlines.extend(_wrap_segments(tokenize_markdown_line(rline), wrap_w))
-                if msg.get("tps") is not None:
-                    vlines.append([(f"  ({msg['tps']:.1f} tok/s)", _S_DIM)])
+                        for wline in _wrap_segments(tokenize_markdown_line(rline), box_inner_w):
+                            vlines.append(_box_line(wline, wrap_w))
                 for fpath in msg.get("files") or []:
-                    vlines.append([("  ↳ Saved file: ", _S_GOLD), (str(fpath), _S_DEFAULT)])
+                    fsegs = [("↳ Saved: ", _S_GOLD), (str(fpath), _S_DEFAULT)]
+                    for wline in _wrap_segments(fsegs, box_inner_w):
+                        vlines.append(_box_line(wline, wrap_w))
                 if msg.get("error"):
-                    vlines.append([(f"  Error: {msg['error']}", _S_RED)])
-                vlines.append([("─" * wrap_w, _S_DIVIDER)])
+                    esegs = [(f"Error: {msg['error']}", _S_RED)]
+                    for wline in _wrap_segments(esegs, box_inner_w):
+                        vlines.append(_box_line(wline, wrap_w))
+                vlines.append(_box_bottom_segments(wrap_w))
 
         with gen_lock:
             if gen_active:
-                vlines.append([("─" * wrap_w, _S_DIVIDER)])
-                hdr = [("┃ ", _S_GREEN), (gen_model, _S_GREEN)]
+                m_lbl = _short_model(gen_model)
+                elapsed_f = max(0.0, time.perf_counter() - gen_started)
                 shown = gen_text[:gen_shown_len]
+                vlines.append(_box_top_segments(m_lbl, wrap_w, _format_elapsed(elapsed_f)))
+                if gen_tools:
+                    tline = [("⚙ ", _S_TEAL), (", ".join(gen_tools), _S_TEAL)]
+                    for wline in _wrap_segments(tline, box_inner_w):
+                        vlines.append(_box_line(wline, wrap_w))
                 if not shown:
-                    elapsed_s = int(time.perf_counter() - gen_started)
-                    frame = SPINNER_FRAMES[int((time.perf_counter() - gen_started) * 10) % len(SPINNER_FRAMES)]
-                    hdr.extend([("  ", _S_DEFAULT), (frame, _S_GOLD), (f" {gen_status} ({elapsed_s}s)", _S_MUTED)])
-                    vlines.append(hdr)
+                    step = int(elapsed_f * 8)
+                    shimmer = _shimmer_thinking_segments(gen_status, step)
+                    shimmer.append((f"  ({_format_elapsed(elapsed_f)})", _S_DIM))
+                    vlines.append(_box_line(shimmer, wrap_w))
                 else:
-                    if gen_tools:
-                        hdr.append(("  · ", _S_MUTED))
-                        hdr.append((", ".join(gen_tools), _S_GOLD))
-                    vlines.append(hdr)
                     raw_lines = shown.splitlines()
                     if shown.endswith("\n"):
                         raw_lines.append("")
                     for idx, rline in enumerate(raw_lines):
                         if not rline.strip() and idx < len(raw_lines) - 1:
-                            vlines.append([])
+                            vlines.append(_box_line([], wrap_w))
                         else:
-                            wrapped = _wrap_segments(tokenize_markdown_line(rline), wrap_w)
-                            vlines.extend(wrapped)
-                    if not vlines:
-                        vlines.append([])
+                            wrapped = _wrap_segments(tokenize_markdown_line(rline), box_inner_w)
+                            for wline in wrapped:
+                                vlines.append(_box_line(wline, wrap_w))
                     blink_on = (int(time.perf_counter() * 2.5) % 2) == 0
-                    if blink_on:
-                        vlines[-1].append(("▌", _S_GOLD_BOLD))
+                    if blink_on and vlines:
+                        last = vlines[-1]
+                        if len(last) >= 2 and last[-1][0] == " │":
+                            inner_only = last[1:-1]
+                            used = sum(len(t) for t, _ in inner_only)
+                            if used < box_inner_w:
+                                inner_only.append(("▌", _S_GOLD_BOLD))
+                                vlines[-1] = _box_line(inner_only, wrap_w)
+                vlines.append(_box_bottom_segments(wrap_w))
         return vlines
+
+    def _build_tool_drawer_lines(width: int) -> list[list[tuple[str, int]]]:
+        with gen_lock:
+            items = list(gen_tool_records if gen_active else tool_calls_last)
+        if not items:
+            return [[(" [Detail Tool] Belum ada tool yang dijalankan. (TAB untuk tutup)", _S_DIM)]]
+        shown = items[-6:]
+        start_idx = len(items) - len(shown) + 1
+        title = f" ── Detail Eksekusi Tool ({len(items)}) [TAB: tutup] "
+        fill = max(0, width - 1 - len(title))
+        lines: list[list[tuple[str, int]]] = [
+            [(title, _S_TEAL_BOLD), ("─" * fill, _S_DIVIDER)]
+        ]
+        for offset, item in enumerate(shown):
+            idx = start_idx + offset
+            ts = item.get("time") or "--:--:--"
+            tool = item.get("tool") or "-"
+            detail = (item.get("detail") or "").strip()
+            line_txt = f"  {idx}. [{ts}] {tool}"
+            if detail:
+                line_txt += f" — {detail}"
+            if len(line_txt) > width - 2:
+                line_txt = line_txt[: max(8, width - 5)] + "..."
+            lines.append([(line_txt, _S_TEAL)])
+        return lines
 
     def _advance_typewriter() -> bool:
         nonlocal gen_shown_len
         with gen_lock:
-            if not gen_active:
+            if not gen_active or gen_shown_len >= len(gen_text):
                 return False
             remaining = len(gen_text) - gen_shown_len
-            if remaining <= 0:
-                return False
-            if remaining <= 12:
-                step = 1
-            elif remaining <= 30:
-                step = 2
-            elif remaining <= 80:
+            if gen_done:
+                step = max(2, (remaining + 5) // 6)
+            elif remaining > 120:
+                step = (remaining + 7) // 8
+            elif remaining > 40:
                 step = 4
+            elif remaining > 12:
+                step = 2
             else:
-                step = max(4, math.ceil(remaining / 8))
+                step = 1
             gen_shown_len = min(len(gen_text), gen_shown_len + step)
             return True
 
     def _finalize_generation_if_done() -> None:
-        nonlocal gen_active, gen_done
+        nonlocal gen_active, last_elapsed, tool_calls_last
         with gen_lock:
-            if not gen_done or (not gen_stop.is_set() and gen_shown_len < len(gen_text)):
+            if not gen_active or not gen_done or gen_shown_len < len(gen_text):
                 return
-            elapsed = max(0.05, time.perf_counter() - gen_started)
-            tok_est = max(1, len(gen_text.split())) if gen_text else 0
+            elapsed = max(0.0, time.perf_counter() - gen_started)
+            last_elapsed = elapsed
+            words = max(1, len(gen_text.split()))
+            tps = words / elapsed if gen_text.strip() and elapsed > 0.2 else None
+            tool_calls_last = list(gen_tool_records)
             messages.append(
                 {
                     "kind": "assistant",
                     "model": gen_model,
-                    "tools": list(gen_tools),
                     "text": gen_text,
-                    "tps": tok_est / elapsed if gen_text else None,
+                    "tools": list(gen_tools),
                     "files": list(gen_files),
                     "error": gen_error,
+                    "elapsed": elapsed,
+                    "tps": tps,
                 }
             )
             gen_active = False
-            gen_done = False
 
     def _start_generation(
-        user_text: str,
+        prompt: str,
+        *,
         display_text: str | None = None,
         images: list[str] | None = None,
-        pre_tools: list[tuple[str, str]] | None = None,
+        pre_tools: list[str] | None = None,
     ) -> None:
-        nonlocal gen_active, gen_started, gen_status, gen_tools, gen_text, gen_model, gen_files, gen_error, gen_done, scroll_offset
+        nonlocal gen_active, gen_started, gen_status, gen_tools, gen_tool_records
+        nonlocal gen_text, gen_shown_len, gen_model, gen_files, gen_error, gen_done
+        nonlocal turn_count
+
+        turn_count += 1
+        st = app.engine.status()
         gen_stop.clear()
-        model_lbl = app.engine.status().model or app.settings.engine or "solus"
         with gen_lock:
             gen_active = True
-            gen_done = False
             gen_started = time.perf_counter()
-            gen_status = "thinking..."
-            gen_tools = [t_name for t_name, _ in (pre_tools or [])]
+            gen_status = "thinking"
+            gen_tools = list(pre_tools or [])
+            gen_tool_records = [
+                {"time": time.strftime("%H:%M:%S"), "tool": t, "detail": ""}
+                for t in (pre_tools or [])
+            ]
             gen_text = ""
             gen_shown_len = 0
-            gen_model = model_lbl
+            gen_model = st.model or app.settings.engine or "solus"
             gen_files = []
             gen_error = ""
-        scroll_offset = 0
+            gen_done = False
 
         def _worker() -> None:
-            nonlocal gen_status, gen_text, gen_error, gen_done
+            nonlocal gen_text, gen_status, gen_error, gen_done, gen_model
 
-            def _on_tool(tool_name: str, _label: str, state: str = "running") -> None:
+            def _on_tool(name: str, detail: str = "") -> None:
                 with gen_lock:
-                    if tool_name not in gen_tools:
-                        gen_tools.append(tool_name)
-                    gen_status = f"⚙ {tool_name}" if state != "done" else f"✓ {tool_name}"
-
-            def _on_file(meta: dict[str, Any]) -> None:
-                fname = meta.get("saved_name") or meta.get("name") or "file"
-                with gen_lock:
-                    gen_files.append(str(app.config.outputs_dir / str(fname)))
-
-            with _silence_worker_logs():
-                set_tool_listener(_on_tool)
-                set_file_listener(_on_file)
-                try:
-                    _, stream = app.chat.stream_turn(
-                        session_id,
-                        user_text,
-                        display_text=display_text,
-                        images=images or None,
+                    if name not in gen_tools:
+                        gen_tools.append(name)
+                    gen_tool_records.append(
+                        {
+                            "time": time.strftime("%H:%M:%S"),
+                            "tool": name,
+                            "detail": (detail or "").strip(),
+                        }
                     )
-                    for delta in stream:
+                    gen_status = f"using {name}"
+
+            def _on_file(path: str) -> None:
+                with gen_lock:
+                    gen_files.append(path)
+
+            set_tool_listener(_on_tool)
+            set_file_listener(_on_file)
+            try:
+                with _silence_worker_logs():
+                    gen = app.chat.stream_reply(
+                        session_id,
+                        prompt,
+                        images=images,
+                        display_text=display_text,
+                        stop_event=gen_stop,
+                    )
+                    for piece in gen:
                         if gen_stop.is_set():
                             break
-                        with gen_lock:
-                            gen_text += delta
-                except Exception as exc:
-                    with gen_lock:
-                        gen_error = str(exc)
-                finally:
-                    set_tool_listener(None)
-                    set_file_listener(None)
-                    with gen_lock:
-                        gen_done = True
+                        if piece:
+                            with gen_lock:
+                                gen_text += piece
+                                if not gen_tools:
+                                    gen_status = "writing"
+            except Exception as exc:
+                with gen_lock:
+                    gen_error = str(exc)
+            finally:
+                set_tool_listener(None)
+                set_file_listener(None)
+                with gen_lock:
+                    st_after = app.engine.status()
+                    if st_after.model:
+                        gen_model = st_after.model
+                    gen_done = True
 
         threading.Thread(target=_worker, daemon=True).start()
+
+    def _status_bar_segments(width: int) -> list[tuple[str, int]]:
+        st = app.engine.status()
+        model = _short_model(gen_model if gen_active else st.model)
+        online = bool(st.extra.get("loaded", True)) if st.engine == "litert" else True
+        st_label = "online" if online else "standby"
+        st_style = _S_GREEN if online else _S_AMBER
+        with gen_lock:
+            is_act = gen_active
+            act_tools = list(gen_tool_records)
+        if is_act and act_tools:
+            last_name = act_tools[-1].get("tool", "")
+            short_name = last_name if len(last_name) <= 18 else last_name[:15] + "..."
+            if width < 48:
+                return [
+                    (f" ⚙ [{len(act_tools)}] {short_name} ", _S_TEAL),
+                    ("[TAB]", _S_DIM),
+                ]
+            return [
+                (f" ⚙ [STATUS] Tool #{len(act_tools)}: {short_name} ", _S_TEAL),
+                ("[TAB: detail]", _S_DIM),
+            ]
+        segs: list[tuple[str, int]] = [
+            (" ", _S_DEFAULT),
+            (model, st_style),
+            (" · ", _S_DIM),
+            (st_label, st_style),
+        ]
+        if tool_calls_last:
+            segs.append((f" · ✓ {len(tool_calls_last)} tool [TAB]", _S_GREEN))
+        else:
+            segs.append((f" · turn {turn_count}", _S_DIM))
+        return segs
 
     def _render() -> None:
         nonlocal scroll_offset
         h, w = stdscr.getmaxyx()
-        if h < 6 or w < 20:
+        if h < 8 or w < 20:
             stdscr.erase()
             stdscr.refresh()
             return
@@ -487,9 +720,10 @@ def _curses_main(stdscr: Any, app: Any) -> int:
         st = app.engine.status()
         sess = app.store.get_session(session_id)
         sess_title = (sess["title"] if sess else "-")[:20]
+
         header_segs = [
             (f"✦ CYHOEDDUSS-SOLUS v{__version__}", _S_GOLD_BOLD),
-            ("  Curses UI", _S_MUTED),
+            ("  Hermes Curses", _S_MUTED),
         ]
         _draw_segments(stdscr, 0, 0, header_segs, styles, w)
         if w > 48:
@@ -497,26 +731,36 @@ def _curses_main(stdscr: Any, app: Any) -> int:
             _draw_segments(stdscr, 0, max(0, w - len(tag) - 1), [(tag, _S_MUTED)], styles, w)
 
         info_segs = [
-            ("Engine: ", _S_GOLD),
+            ("Engine: ", _S_AMBER),
             (f"{st.engine} · {app.settings.backend.upper()}", _S_DEFAULT),
             ("  |  ", _S_MUTED),
-            ("Model: ", _S_GOLD),
-            (str(st.model or "-"), _S_DEFAULT),
+            ("Model: ", _S_AMBER),
+            (_short_model(st.model), _S_GOLD),
         ]
         _draw_segments(stdscr, 1, 0, info_segs, styles, w)
-        _draw_segments(stdscr, 2, 0, [("─" * (w - 1), _S_DIVIDER)], styles, w)
+        _draw_segments(stdscr, 2, 0, _centered_divider_segments("✦ ◈ ✦", w - 1), styles, w)
 
         input_text = "".join(buf)
         popup_specs, popup_more = _matching_specs(input_text, limit=6) if not gen_active else ([], 0)
         popup_rows = len(popup_specs) + (1 if popup_more > 0 else 0)
 
-        prompt_str = "❯ "
+        drawer_lines = _build_tool_drawer_lines(w) if tool_details_open else []
+        drawer_rows = len(drawer_lines)
+
+        prompt_str = "· " if gen_active else "❯ "
+        prompt_style = _S_MUTED if gen_active else _S_GOLD_BOLD
         prompt_len = len(prompt_str)
         input_total_len = prompt_len + len(input_text)
-        input_rows = max(1, min(4, (input_total_len + w - 2) // max(1, w - 1) if input_total_len else 1))
+        eff_w = max(10, w - 1)
+        input_rows = max(1, min(4, (input_total_len + eff_w - 1) // eff_w if input_total_len else 1))
 
-        input_div_y = h - input_rows - 1
-        popup_top_y = input_div_y - popup_rows
+        rule_bot_y = h - 1
+        input_start_y = rule_bot_y - input_rows
+        rule_top_y = input_start_y - 1
+        status_y = rule_top_y - 1
+        drawer_top_y = status_y - drawer_rows
+        popup_top_y = drawer_top_y - popup_rows
+
         chat_top_y = 3
         chat_bottom_y = max(chat_top_y, popup_top_y)
         chat_h = max(1, chat_bottom_y - chat_top_y)
@@ -554,23 +798,40 @@ def _curses_main(stdscr: Any, app: Any) -> int:
                     w,
                 )
 
-        model_lbl = gen_model if gen_active else (st.model or app.settings.engine or "solus")
-        if input_div_y >= chat_top_y:
-            _draw_segments(stdscr, input_div_y, 0, _model_divider_segments(model_lbl, w - 1), styles, w)
+        if drawer_rows > 0 and drawer_top_y >= chat_top_y:
+            for idx, dsegs in enumerate(drawer_lines):
+                _draw_segments(stdscr, drawer_top_y + idx, 0, dsegs, styles, w)
 
-        eff_w = max(10, w - 1)
+        if status_y >= chat_top_y:
+            _draw_segments(stdscr, status_y, 0, _status_bar_segments(w - 1), styles, w)
+        if rule_top_y >= chat_top_y:
+            _draw_segments(stdscr, rule_top_y, 0, [("─" * (w - 1), _S_DIVIDER)], styles, w)
+
         full_str = prompt_str + input_text
         for r in range(input_rows):
-            ry = input_div_y + 1 + r
-            if ry >= h:
+            ry = input_start_y + r
+            if ry >= rule_bot_y:
                 break
             chunk = full_str[r * eff_w : (r + 1) * eff_w]
-            _draw_segments(stdscr, ry, 0, [(chunk, _S_GOLD_BOLD)], styles, w)
+            if r == 0 and chunk.startswith(prompt_str):
+                _draw_segments(
+                    stdscr,
+                    ry,
+                    0,
+                    [(prompt_str, prompt_style), (chunk[len(prompt_str) :], _S_DEFAULT)],
+                    styles,
+                    w,
+                )
+            else:
+                _draw_segments(stdscr, ry, 0, [(chunk, _S_DEFAULT)], styles, w)
+
+        if rule_bot_y >= chat_top_y:
+            _draw_segments(stdscr, rule_bot_y, 0, [("─" * (w - 1), _S_DIVIDER)], styles, w)
 
         cur_abs = prompt_len + pos
         cur_r = min(input_rows - 1, cur_abs // eff_w)
         cur_c = min(w - 1, cur_abs % eff_w)
-        cy = min(h - 1, max(0, input_div_y + 1 + cur_r))
+        cy = min(h - 1, max(0, input_start_y + cur_r))
         try:
             curses.curs_set(0 if gen_active else 1)
             stdscr.move(cy, cur_c)
@@ -583,10 +844,10 @@ def _curses_main(stdscr: Any, app: Any) -> int:
         {
             "kind": "raw",
             "text": (
-                "\033[38;5;245mType \033[1;38;5;220m/\033[38;5;245m for commands "
-                "(\033[1;38;5;220mTab\033[38;5;245m autocomplete)\033[0m\n"
-                "\033[1;38;5;220mPgUp/PgDn\033[38;5;245m to scroll · "
-                "\033[1;38;5;220m/exit\033[38;5;245m to quit.\033[0m"
+                "\033[38;5;244mType \033[1;38;5;220m/\033[38;5;244m for commands "
+                "(\033[1;38;5;220mTab\033[38;5;244m autocomplete / tool drawer)\033[0m\n"
+                "\033[1;38;5;220mPgUp/PgDn\033[38;5;244m to scroll · "
+                "\033[1;38;5;220m/exit\033[38;5;244m to quit.\033[0m"
             ),
         }
     )
@@ -599,8 +860,8 @@ def _curses_main(stdscr: Any, app: Any) -> int:
     def _current_gen_sig() -> tuple[Any, ...]:
         with gen_lock:
             if not gen_active:
-                return (False,)
-            elapsed_tick = int((time.perf_counter() - gen_started) * 10)
+                return (False, tool_details_open)
+            elapsed_tick = int((time.perf_counter() - gen_started) * 8)
             blink_tick = int(time.perf_counter() * 2.5) % 2
             return (
                 True,
@@ -608,7 +869,9 @@ def _curses_main(stdscr: Any, app: Any) -> int:
                 gen_shown_len,
                 gen_status,
                 tuple(gen_tools),
+                len(gen_tool_records),
                 gen_done,
+                tool_details_open,
             )
 
     while True:
@@ -654,6 +917,9 @@ def _curses_main(stdscr: Any, app: Any) -> int:
             continue
 
         if gen_active:
+            if key == "\t":
+                tool_details_open = not tool_details_open
+                continue
             if key == "\x03":
                 gen_stop.set()
             continue
@@ -665,9 +931,10 @@ def _curses_main(stdscr: Any, app: Any) -> int:
             hist_idx = len(history)
             if not raw:
                 continue
+            tool_details_open = False
             history.append(raw)
             hist_idx = len(history)
-            messages.append({"kind": "user", "text": raw})
+            messages.append({"kind": "user", "text": raw, "model": gen_model})
             scroll_offset = 0
 
             if raw.startswith("/"):
@@ -749,11 +1016,15 @@ def _curses_main(stdscr: Any, app: Any) -> int:
                     if len(common) > len(prefix):
                         buf = list(common)
                         pos = len(buf)
+            else:
+                tool_details_open = not tool_details_open
             continue
         if key in ("\x03", "\x04"):
             if buf:
                 buf.clear()
                 pos = 0
+            elif tool_details_open:
+                tool_details_open = False
             else:
                 return 0
             continue
@@ -763,7 +1034,7 @@ def _curses_main(stdscr: Any, app: Any) -> int:
 
 
 def run_curses_ui(app: Any) -> int:
-    """Launch the full-screen MNEMOS-style Curses Terminal UI for CYHOEDDUSS-SOLUS."""
+    """Launch the full-screen Hermes-adapted Curses Terminal UI for CYHOEDDUSS-SOLUS."""
     _clear_term_scrollback()
 
     if app.settings.engine == "litert" and not bool(app.engine.status().extra.get("loaded")):
@@ -790,6 +1061,6 @@ def run_curses_ui(app: Any) -> int:
         rc = curses.wrapper(_curses_main, app)
     finally:
         _clear_term_scrollback()
-        sys.stdout.write("\033[1;38;5;220m✦\033[0m \033[38;5;245mSOLUS closed.\033[0m\n")
+        sys.stdout.write("\033[1;38;5;220m✦\033[0m \033[38;5;244mSOLUS closed.\033[0m\n")
         sys.stdout.flush()
     return rc

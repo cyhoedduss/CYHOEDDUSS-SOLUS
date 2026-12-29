@@ -13,6 +13,47 @@ from solus import __version__
 from solus.config import SolusConfig
 from solus.web.server import SolusApp, create_server
 
+_DEFAULT_KIOSK_PACKAGES = (
+    "uk.nktnet.webviewkiosk",     # F-Droid / GitHub / IzzyOnDroid / Obtainium
+    "com.nktnet.webview_kiosk",   # Google Play / Aurora Store fallback
+)
+_AM_ERROR_MARKERS = (
+    "error:",
+    "activity not started",
+    "does not exist",
+    "unable to resolve",
+    "securityexception",
+    "exception",
+)
+
+
+def _try_open_android_package(url: str, package: str, subprocess_mod) -> bool:
+    try:
+        proc = subprocess_mod.run(
+            [
+                "am",
+                "start",
+                "-a",
+                "android.intent.action.VIEW",
+                "-d",
+                url,
+                "-p",
+                package,
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=8,
+        )
+    except Exception:
+        return False
+    if proc.returncode != 0:
+        return False
+    combined = f"{proc.stdout or ''}\n{proc.stderr or ''}".lower()
+    if any(marker in combined for marker in _AM_ERROR_MARKERS):
+        return False
+    return True
+
 
 def _open_browser_async(url: str) -> None:
     def _open_browser() -> None:
@@ -21,6 +62,13 @@ def _open_browser_async(url: str) -> None:
         import time
 
         time.sleep(0.4)
+        am_bin = shutil.which("am")
+        if am_bin:
+            env_pkg = os.environ.get("SOLUS_BROWSER_PACKAGE", "").strip()
+            candidates = (env_pkg,) if env_pkg else _DEFAULT_KIOSK_PACKAGES
+            for pkg in candidates:
+                if pkg and _try_open_android_package(url, pkg, subprocess):
+                    return
         if shutil.which("termux-open-url"):
             try:
                 subprocess.run(
@@ -32,7 +80,7 @@ def _open_browser_async(url: str) -> None:
                 return
             except Exception:
                 pass
-        if shutil.which("am"):
+        if am_bin:
             try:
                 subprocess.run(
                     ["am", "start", "-a", "android.intent.action.VIEW", "-d", url],
@@ -83,7 +131,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--web", action="store_true", help="Langsung buka Web UI")
     parser.add_argument("--plain", action="store_true", help="Jalankan Plain Terminal UI ala MNEMOS")
     parser.add_argument("--cli", action="store_true", help="Alias untuk --plain")
-    parser.add_argument("--curses", action="store_true", help="Jalankan Curses Terminal UI penuh ala MNEMOS")
+    parser.add_argument("--curses", action="store_true", help="Jalankan Curses Terminal UI penuh ala MNEMOS Hermes")
     args = parser.parse_args(argv)
 
     base_dir = Path(args.home).expanduser().resolve() if args.home else Path.cwd().resolve()
@@ -104,8 +152,13 @@ def main(argv: list[str] | None = None) -> int:
 
     rc = 0
     if mode == "curses":
-        from solus.ui.curses_ui import run_curses_ui
-        rc = run_curses_ui(app)
+        try:
+            from solus.ui.hermes_ui import run_hermes_ui
+        except ImportError:
+            from solus.ui.curses_ui import run_curses_ui
+            rc = run_curses_ui(app)
+        else:
+            rc = run_hermes_ui(app)
     elif mode == "plain":
         from solus.ui.plain import run_plain_ui
         rc = run_plain_ui(app)
