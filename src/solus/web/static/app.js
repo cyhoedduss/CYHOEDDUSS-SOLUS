@@ -272,7 +272,7 @@ function pinUserBubbleToTop(el) {
   lastUserEl = el;
   updateTurnBottomSpace();
   const topTarget = Math.max(0, el.offsetTop - 12);
-  box.scrollTo({ top: topTarget, behavior: 'smooth' });
+  box.scrollTo({ top: topTarget, behavior: 'auto' });
 }
 
 function appendMessage(role, content, extraBadge = '', opts = {}) {
@@ -739,7 +739,6 @@ async function sendOrStop() {
   }
   const assistantBody = appendMessage('assistant', '', '', { scroll: false });
   const userDiv = userBody.parentElement;
-  pinUserBubbleToTop(userDiv);
   requestAnimationFrame(() => pinUserBubbleToTop(userDiv));
   const tpsPill = document.getElementById('tpsPill');
   const started = performance.now();
@@ -779,44 +778,21 @@ async function sendOrStop() {
   let statusTimer = null;
   const msgBox = document.getElementById('messages');
 
-  const isNearBottom = () => (msgBox.scrollHeight - msgBox.scrollTop - msgBox.clientHeight) < 120;
-  const smartScroll = () => {};
   const stopSmooth = () => {
     if (rafId !== null) {
-      cancelAnimationFrame(rafId);
+      window.clearTimeout(rafId);
       rafId = null;
     }
   };
+  // Gambar maksimal ~8x per detik: GPU yang sama sedang dipakai model.
   const renderSmoothFrame = () => {
     rafId = null;
-    if (!outText) return;
-    const stick = isNearBottom();
-    if (streamDone) {
-      shownLen = outText.length;
-      committedEl = null;
-      tailEl = null;
-      committedLen = 0;
-      assistantBody.innerHTML = renderMd(outText);
-      updateTurnBottomSpace();
-      smartScroll(stick);
-      return;
-    }
-    const remaining = outText.length - shownLen;
-    if (remaining > 0) {
-      const step = remaining > 80 ? Math.ceil(remaining / 8)
-        : remaining > 30 ? 4
-        : remaining > 12 ? 2
-        : 1;
-      shownLen = Math.min(outText.length, shownLen + step);
-      renderIncremental(outText.slice(0, shownLen), true);
-      smartScroll(stick);
-    }
-    if (shownLen < outText.length && !streamDone) {
-      rafId = requestAnimationFrame(renderSmoothFrame);
-    }
+    if (streamDone || !outText || outText.length === shownLen) return;
+    shownLen = outText.length;
+    renderIncremental(outText, true);
   };
   const scheduleSmooth = () => {
-    if (rafId === null) rafId = requestAnimationFrame(renderSmoothFrame);
+    if (rafId === null) rafId = window.setTimeout(renderSmoothFrame, 120);
   };
   let toolStrip = null;
   const usedTools = new Set();
@@ -902,10 +878,9 @@ async function sendOrStop() {
           streamDone = true;
           stopSmooth();
           if (outText) {
-            const stick = isNearBottom();
             shownLen = outText.length;
             assistantBody.innerHTML = renderMd(outText);
-            smartScroll(stick);
+            updateTurnBottomSpace();
           }
           if (ev.tok_per_s) tpsPill.textContent = `${Number(ev.tok_per_s).toFixed(1)} tok/s`;
           if (ev.badge) {
