@@ -43,6 +43,8 @@ class SolusStore:
         with self._lock:
             cur = self._conn.cursor()
             cur.execute("PRAGMA journal_mode=WAL;")
+            cur.execute("PRAGMA synchronous=NORMAL;")
+            cur.execute("PRAGMA temp_store=MEMORY;")
             cur.execute("PRAGMA foreign_keys=ON;")
             cur.executescript(
                 """
@@ -148,11 +150,12 @@ class SolusStore:
                 SELECT id, session_id, role, content, created_at
                 FROM messages
                 WHERE session_id = ?
-                ORDER BY id ASC
+                ORDER BY id DESC
                 LIMIT ?
                 """,
                 (session_id, limit),
             ).fetchall()
+        rows.reverse()
         return [dict(r) for r in rows]
 
     # ---------- Memories (FTS5) ----------

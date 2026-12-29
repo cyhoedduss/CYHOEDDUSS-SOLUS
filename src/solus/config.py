@@ -74,6 +74,7 @@ class SolusConfig:
     host: str = "127.0.0.1"
     port: int = 8765
     extra_model_dirs: list[Path] = field(default_factory=list)
+    _persona_cache: tuple[int | None, str] | None = field(default=None, init=False, repr=False, compare=False)
 
     @property
     def data_dir(self) -> Path:
@@ -166,17 +167,29 @@ class SolusConfig:
         return clean
 
     def load_persona(self) -> str:
-        self.ensure_dirs()
         if self.persona_path.exists():
+            try:
+                mtime_ns = self.persona_path.stat().st_mtime_ns
+            except OSError:
+                mtime_ns = None
+            if self._persona_cache is not None and self._persona_cache[0] == mtime_ns:
+                return self._persona_cache[1]
             text = self.persona_path.read_text(encoding="utf-8").strip()
-            if text:
-                return text
+            val = text or DEFAULT_PERSONA_PROMPT
+            self._persona_cache = (mtime_ns, val)
+            return val
+        self._persona_cache = (None, DEFAULT_PERSONA_PROMPT)
         return DEFAULT_PERSONA_PROMPT
 
     def save_persona(self, text: str) -> str:
         self.ensure_dirs()
         clean = text.strip() or DEFAULT_PERSONA_PROMPT
         self.persona_path.write_text(clean + "\n", encoding="utf-8")
+        try:
+            mtime_ns = self.persona_path.stat().st_mtime_ns
+        except OSError:
+            mtime_ns = None
+        self._persona_cache = (mtime_ns, clean)
         return clean
 
 

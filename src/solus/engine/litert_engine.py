@@ -80,6 +80,9 @@ class LiteRTEngine(BaseEngine):
         self._loaded_path: str = ""
         self._loaded_backend: str = ""
         self._last_error: str = ""
+        self._sdk_ok: bool | None = None
+        self._models_cache: list[dict[str, Any]] | None = None
+        self._models_cache_ts: float = 0.0
 
     def _import_sdk(self) -> Any:
         try:
@@ -94,7 +97,7 @@ class LiteRTEngine(BaseEngine):
         chosen = (self.settings.model_path or "").strip()
         if chosen and Path(chosen).exists():
             return chosen
-        models = discover_litert_models(self.config)
+        models = self.list_models()
         if models:
             return str(models[0]["path"])
         return chosen
@@ -112,11 +115,14 @@ class LiteRTEngine(BaseEngine):
         return name
 
     def _sdk_available(self) -> bool:
+        if self._sdk_ok is not None:
+            return self._sdk_ok
         try:
             importlib.import_module("litert_lm")
-            return True
+            self._sdk_ok = True
         except ImportError:
-            return False
+            self._sdk_ok = False
+        return self._sdk_ok
 
     def status(self) -> EngineStatus:
         with self._lock:
@@ -230,8 +236,13 @@ class LiteRTEngine(BaseEngine):
             self._loaded_path = ""
             self._loaded_backend = ""
 
-    def list_models(self) -> list[dict[str, Any]]:
-        return discover_litert_models(self.config)
+    def list_models(self, *, force: bool = False) -> list[dict[str, Any]]:
+        now = time.monotonic()
+        if not force and self._models_cache is not None and (now - self._models_cache_ts) < 15.0:
+            return self._models_cache
+        self._models_cache = discover_litert_models(self.config)
+        self._models_cache_ts = now
+        return self._models_cache
 
     def stream_chat(
         self,

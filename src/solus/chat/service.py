@@ -73,8 +73,7 @@ class ChatService:
             lines = "\n".join(f"- {m['content']}" for m in recalled)
             system_prompt = f"{persona}\n\nMemori relevan pengguna:\n{lines}"
 
-        history_rows = self.store.list_messages(session_id, limit=200)
-        recent = history_rows[-max_history:] if len(history_rows) > max_history else history_rows
+        recent = self.store.list_messages(session_id, limit=max_history)
 
         messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
         for row in recent:

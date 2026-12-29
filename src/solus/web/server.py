@@ -23,6 +23,8 @@ from solus.memory.store import SolusStore
 from solus.tools.events import set_file_listener, set_tool_listener
 
 STATIC_DIR = Path(__file__).parent / "static"
+_STATIC_CACHE: dict[str, tuple[int, str, bytes]] = {}
+_STREAM_CHUNK = 65536
 
 
 class SolusApp:
@@ -115,14 +117,43 @@ def _make_handler(app: SolusApp):
             if not str(target).startswith(str(STATIC_DIR.resolve())) or not target.is_file():
                 self._send_json({"error": "File tidak ditemukan"}, 404)
                 return
-            mime, _ = mimetypes.guess_type(str(target))
-            data = target.read_bytes()
+            key = str(target)
+            try:
+                mtime_ns = target.stat().st_mtime_ns
+            except OSError:
+                mtime_ns = 0
+            cached = _STATIC_CACHE.get(key)
+            if cached is not None and cached[0] == mtime_ns:
+                _, mime_str, data = cached
+            else:
+                mime, _ = mimetypes.guess_type(key)
+                mime_str = f"{mime or 'application/octet-stream'}; charset=utf-8"
+                data = target.read_bytes()
+                _STATIC_CACHE[key] = (mtime_ns, mime_str, data)
             self.send_response(200)
-            self.send_header("Content-Type", f"{mime or 'application/octet-stream'}; charset=utf-8")
+            self.send_header("Content-Type", mime_str)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-cache")
             self.end_headers()
             self.wfile.write(data)
+
+        def _stream_file(self, target: Path, mime: str, *, disposition: str | None = None, nosniff: bool = False) -> None:
+            size = target.stat().st_size
+            self.send_response(200)
+            self.send_header("Content-Type", mime)
+            if disposition:
+                self.send_header("Content-Disposition", disposition)
+            self.send_header("Content-Length", str(size))
+            if nosniff:
+                self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "private, max-age=3600")
+            self.end_headers()
+            with target.open("rb") as fh:
+                while True:
+                    chunk = fh.read(_STREAM_CHUNK)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
 
         def _read_json(self) -> dict[str, Any]:
             length = int(self.headers.get("Content-Length") or 0)
@@ -193,13 +224,7 @@ def _make_handler(app: SolusApp):
                     self._send_json({"error": "File tidak ditemukan"}, 404)
                     return
                 mime, _ = mimetypes.guess_type(str(target))
-                raw = target.read_bytes()
-                self.send_response(200)
-                self.send_header("Content-Type", mime or "application/octet-stream")
-                self.send_header("Content-Length", str(len(raw)))
-                self.send_header("Cache-Control", "private, max-age=3600")
-                self.end_headers()
-                self.wfile.write(raw)
+                self._stream_file(target, mime or "application/octet-stream")
                 return
             if path.startswith("/api/outputs/"):
                 fname = urllib.parse.unquote(path[len("/api/outputs/") :]).strip()
@@ -211,18 +236,15 @@ def _make_handler(app: SolusApp):
                 mime, _ = mimetypes.guess_type(str(target))
                 if target.suffix.lower() == ".svg":
                     mime = "image/svg+xml"
-                raw = target.read_bytes()
                 inline = (qs.get("inline") or ["0"])[0] == "1"
                 disp = "inline" if inline else "attachment"
                 safe_disp = target.name.replace('"', "")
-                self.send_response(200)
-                self.send_header("Content-Type", mime or "application/octet-stream")
-                self.send_header("Content-Disposition", f'{disp}; filename="{safe_disp}"')
-                self.send_header("Content-Length", str(len(raw)))
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.send_header("Cache-Control", "private, max-age=3600")
-                self.end_headers()
-                self.wfile.write(raw)
+                self._stream_file(
+                    target,
+                    mime or "application/octet-stream",
+                    disposition=f'{disp}; filename="{safe_disp}"',
+                    nosniff=True,
+                )
                 return
             self._send_json({"error": "Endpoint tidak ditemukan"}, HTTPStatus.NOT_FOUND)
 

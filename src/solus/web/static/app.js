@@ -657,6 +657,34 @@ async function sendOrStop() {
   let shownLen = 0;
   let rafId = null;
   let streamDone = false;
+  let committedLen = 0;
+  let committedEl = null;
+  let tailEl = null;
+  const splitIncrementalMd = (src) => {
+    const fences = (src.match(/```/g) || []).length;
+    if (fences % 2 === 1) return { committed: '', tail: src };
+    const cut = src.lastIndexOf('\n\n');
+    if (cut < 0) return { committed: '', tail: src };
+    return { committed: src.slice(0, cut + 2), tail: src.slice(cut + 2) };
+  };
+  const renderIncremental = (src, withCursor) => {
+    const { committed, tail } = splitIncrementalMd(src);
+    if (!committedEl || !tailEl || !assistantBody.contains(committedEl) || !assistantBody.contains(tailEl)) {
+      assistantBody.innerHTML = '';
+      committedEl = document.createElement('div');
+      committedEl.className = 'md-committed';
+      tailEl = document.createElement('div');
+      tailEl.className = 'md-tail';
+      assistantBody.appendChild(committedEl);
+      assistantBody.appendChild(tailEl);
+      committedLen = 0;
+    }
+    if (committed.length > committedLen) {
+      committedEl.insertAdjacentHTML('beforeend', renderMd(committed.slice(committedLen)) + '<br>');
+      committedLen = committed.length;
+    }
+    tailEl.innerHTML = (tail ? renderMd(tail) : '') + (withCursor ? '<span class="stream-cursor"></span>' : '');
+  };
   let tokenCount = 0;
   let statusTimer = null;
   const msgBox = document.getElementById('messages');
@@ -675,6 +703,9 @@ async function sendOrStop() {
     const stick = isNearBottom();
     if (streamDone) {
       shownLen = outText.length;
+      committedEl = null;
+      tailEl = null;
+      committedLen = 0;
       assistantBody.innerHTML = renderMd(outText);
       updateTurnBottomSpace();
       smartScroll(stick);
@@ -687,7 +718,7 @@ async function sendOrStop() {
         : remaining > 12 ? 2
         : 1;
       shownLen = Math.min(outText.length, shownLen + step);
-      assistantBody.innerHTML = renderMd(outText.slice(0, shownLen)) + '<span class="stream-cursor"></span>';
+      renderIncremental(outText.slice(0, shownLen), true);
       smartScroll(stick);
     }
     if (shownLen < outText.length && !streamDone) {
@@ -843,7 +874,8 @@ async function shutdownServer() {
   await loadSessions(true);
   await loadMessages(currentSessionId);
   await switchTab('sessions');
-  setInterval(refreshStatus, 10000);
+  setInterval(() => { if (!document.hidden) refreshStatus(); }, 10000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshStatus(); });
 })();
 
 (function bindVisualViewport() {
@@ -854,6 +886,7 @@ async function shutdownServer() {
   const compassEl = document.getElementById('compassBar');
   const msgEl = document.getElementById('messages');
   let viewportTimer = null;
+  let vvRafId = null;
 
   function lockOuterScroll() {
     if (mainEl && mainEl.scrollTop !== 0) mainEl.scrollTop = 0;
@@ -889,9 +922,17 @@ async function shutdownServer() {
     lockOuterScroll();
   }
 
+  function requestViewportUpdate() {
+    if (vvRafId !== null) return;
+    vvRafId = window.requestAnimationFrame(() => {
+      vvRafId = null;
+      updateVisualViewport();
+    });
+  }
+
   function scheduleViewportSync() {
     updateVisualViewport();
-    window.requestAnimationFrame(() => updateVisualViewport());
+    requestViewportUpdate();
     if (viewportTimer !== null) window.clearTimeout(viewportTimer);
     viewportTimer = window.setTimeout(() => {
       viewportTimer = null;
@@ -902,10 +943,10 @@ async function shutdownServer() {
   if (mainEl) mainEl.addEventListener('scroll', lockOuterScroll, { passive: true });
   if (chatWrapEl) chatWrapEl.addEventListener('scroll', lockOuterScroll, { passive: true });
   if (window.visualViewport) {
-    window.visualViewport.addEventListener('resize', updateVisualViewport);
-    window.visualViewport.addEventListener('scroll', updateVisualViewport);
+    window.visualViewport.addEventListener('resize', requestViewportUpdate);
+    window.visualViewport.addEventListener('scroll', requestViewportUpdate);
   }
-  window.addEventListener('resize', updateVisualViewport);
+  window.addEventListener('resize', requestViewportUpdate);
   window.addEventListener('scroll', lockOuterScroll, { passive: true });
   if (input) {
     input.addEventListener('focus', scheduleViewportSync);
