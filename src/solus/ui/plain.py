@@ -386,6 +386,43 @@ def _print_banner(app: Any, color: bool) -> None:
         print("Type /help for commands, /exit to quit.\n")
 
 
+def _print_history(app: Any, session_id: str, color: bool) -> None:
+    """Print prior messages of the active session in MNEMOS Plain UI style."""
+    try:
+        rows = app.store.list_messages(session_id, limit=40)
+    except Exception:
+        return
+    if not rows:
+        return
+    model_lbl = app.engine.status().model or app.settings.engine or "solus"
+    cols = shutil.get_terminal_size((80, 24)).columns
+    wrap_w = min(82, max(24, cols - 2))
+    for row in rows:
+        role = str(row.get("role") or "")
+        raw = str(row.get("content") or "").strip()
+        if not raw:
+            continue
+        if role == "user":
+            cleaned = re.sub(r"\[FILE:[^\]]+\]\s*", "", raw).strip() or raw
+            if color:
+                print(f"{GOLD_BOLD}❯ {cleaned}{RESET}")
+            else:
+                print(f"> {cleaned}")
+        elif role == "assistant":
+            _divider(color)
+            if color:
+                print(f"{PIPE_COLOR}┃ {model_lbl}{RESET}")
+            else:
+                print(f"| {model_lbl}")
+            for ln in raw.splitlines():
+                if not ln.strip():
+                    print()
+                else:
+                    wrapped = wrap_hanging_plain(ln, width=wrap_w)
+                    print(colorize_plain_line(wrapped, color=color))
+            _model_divider(model_lbl, color)
+
+
 def run_plain_ui(app: Any) -> int:
     """Run the MNEMOS-style Plain Terminal UI for CYHOEDDUSS-SOLUS."""
     color = _use_color()
@@ -417,6 +454,7 @@ def run_plain_ui(app: Any) -> int:
             print(f"{MUTED}[SOLUS] Auto-load skipped: {err_box[0]}{RESET}" if color else f"[SOLUS] Auto-load skipped: {err_box[0]}")
 
     _print_banner(app, color)
+    _print_history(app, session_id, color)
 
     while True:
         try:
@@ -444,6 +482,8 @@ def run_plain_ui(app: Any) -> int:
 
         if raw.startswith("/"):
             res = handle_slash_command(raw, app, session_id, color=color)
+            if res.back_to_menu:
+                return 10
             if res.should_exit:
                 _clear_term()
                 print(f"{GOLD_BOLD}✦{RESET} {MUTED}SOLUS closed.{RESET}" if color else "SOLUS closed.")
@@ -452,6 +492,7 @@ def run_plain_ui(app: Any) -> int:
                 _clear_term()
                 _print_banner(app, color)
                 continue
+            switched = bool(res.new_session_id and res.new_session_id != session_id)
             if res.new_session_id:
                 session_id = res.new_session_id
             if res.output:
@@ -463,6 +504,8 @@ def run_plain_ui(app: Any) -> int:
                     cols = shutil.get_terminal_size((80, 24)).columns
                     wrapped = wrap_hanging_plain(res.output, width=min(82, cols - 2))
                     print(colorize_plain_line(wrapped, color=color))
+            if switched:
+                _print_history(app, session_id, color)
             if res.prompt_override is None:
                 continue
             user_text = res.prompt_override

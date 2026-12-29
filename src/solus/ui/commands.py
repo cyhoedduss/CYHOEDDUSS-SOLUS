@@ -32,6 +32,7 @@ COMMAND_SPECS: tuple[tuple[str, str, str, str], ...] = (
     ("Model & Tools", "/tools", "/tools", "List active native tools"),
     ("System", "/status", "/status", "Show engine, backend, and session status"),
     ("System", "/help", "/help", "Show complete command list"),
+    ("System", "/back", "/back", "Return to main menu"),
     ("System", "/exit", "/exit", "Exit SOLUS cleanly"),
 )
 
@@ -44,6 +45,7 @@ class CommandResult:
     output: str = ""
     preformatted: bool = False
     should_exit: bool = False
+    back_to_menu: bool = False
     clear_screen: bool = False
     new_session_id: str | None = None
     prompt_override: str | None = None
@@ -175,6 +177,9 @@ def handle_slash_command(
     parts = text.split(maxsplit=1)
     cmd = parts[0].lower()
     arg = parts[1].strip() if len(parts) > 1 else ""
+
+    if cmd in ("/back", "/menu", "/kembali"):
+        return CommandResult(handled=True, output="Returning to main menu...", back_to_menu=True)
 
     if cmd in ("/exit", "/quit", "/keluar"):
         return CommandResult(handled=True, output="Sampai jumpa, Partner.", should_exit=True)

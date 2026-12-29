@@ -42,6 +42,7 @@ class SolusApp:
         self.engine = engine or create_engine(config, self.settings)
         self.chat = ChatService(config, self.store, self.engine, self.settings)
         self._lock = threading.RLock()
+        self._cancel_event = threading.Event()
         self.server: ThreadingHTTPServer | None = None
 
     def apply_settings(self, patch: dict[str, Any]) -> RuntimeSettings:
@@ -73,6 +74,13 @@ class SolusApp:
                 self.engine = create_engine(self.config, new_settings)
             self.chat.set_engine(self.engine, new_settings)
             return new_settings
+
+    def reset_cancel(self) -> threading.Event:
+        self._cancel_event = threading.Event()
+        return self._cancel_event
+
+    def request_cancel(self) -> None:
+        self._cancel_event.set()
 
     def close(self) -> None:
         with self._lock:
@@ -265,6 +273,11 @@ def _make_handler(app: SolusApp):
                 self._handle_chat_sse(data)
                 return
 
+            if path == "/api/stop":
+                app.request_cancel()
+                self._send_json({"ok": True})
+                return
+
             if path == "/api/shutdown":
                 self._send_json({"ok": True})
                 if app.server is not None:
@@ -424,22 +437,28 @@ def _make_handler(app: SolusApp):
             try:
                 if text_blocks:
                     _on_tool("file_reader", "Baca file", "done")
+                cancel_ev = app.reset_cancel()
                 recalled, stream = app.chat.stream_turn(
                     sid,
                     text,
                     display_text=display_text,
                     images=image_paths,
+                    cancel_check=cancel_ev.is_set,
                     extra_assistant_suffix=_file_suffix,
                 )
                 refreshed = app.store.get_session(sid) or session
                 _safe_sse({"type": "session", "session_id": sid, "title": refreshed["title"]})
                 for delta in stream:
+                    if cancel_ev.is_set():
+                        break
                     tokens_est += max(1, len(delta.split()))
                     _safe_sse({"type": "delta", "text": delta})
                 elapsed = max(0.05, time.perf_counter() - started)
                 badge = f"{len(recalled)} memori dipakai" if recalled else ""
-                _safe_sse({"type": "done", "tok_per_s": round(tokens_est / elapsed, 2), "badge": badge})
-            except BrokenPipeError:
+                if not cancel_ev.is_set():
+                    _safe_sse({"type": "done", "tok_per_s": round(tokens_est / elapsed, 2), "badge": badge})
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                app.request_cancel()
                 return
             except Exception as exc:
                 try:

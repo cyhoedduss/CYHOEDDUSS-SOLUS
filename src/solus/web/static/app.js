@@ -235,7 +235,47 @@ async function refreshStatus() {
   }
 }
 
-function appendMessage(role, content, extraBadge = '') {
+let lastUserEl = null;
+const turnSpacer = document.createElement('div');
+turnSpacer.id = 'turn-spacer';
+turnSpacer.setAttribute('aria-hidden', 'true');
+turnSpacer.style.cssText = 'flex:0 0 auto;width:100%;height:0px;pointer-events:none;';
+
+function ensureTurnSpacerAtEnd() {
+  const box = document.getElementById('messages');
+  if (!box) return;
+  if (box.lastElementChild !== turnSpacer) box.appendChild(turnSpacer);
+}
+
+function updateTurnBottomSpace() {
+  const box = document.getElementById('messages');
+  if (!box || !lastUserEl || !box.contains(lastUserEl)) {
+    turnSpacer.style.height = '0px';
+    return 0;
+  }
+  ensureTurnSpacerAtEnd();
+  const viewH = box.clientHeight;
+  const userTop = lastUserEl.offsetTop;
+  const spacerTop = turnSpacer.offsetTop;
+  const usedH = Math.max(lastUserEl.offsetHeight, spacerTop - userTop) + 24;
+  const needed = Math.max(0, Math.floor(viewH - usedH));
+  const prev = parseInt(turnSpacer.style.height || '0', 10) || 0;
+  if (needed > prev || prev - needed >= 32 || (needed === 0 && prev !== 0)) {
+    turnSpacer.style.height = `${needed}px`;
+  }
+  return needed;
+}
+
+function pinUserBubbleToTop(el) {
+  const box = document.getElementById('messages');
+  if (!box || !el || !box.contains(el)) return;
+  lastUserEl = el;
+  updateTurnBottomSpace();
+  const topTarget = Math.max(0, el.offsetTop - 12);
+  box.scrollTo({ top: topTarget, behavior: 'smooth' });
+}
+
+function appendMessage(role, content, extraBadge = '', opts = {}) {
   const box = document.getElementById('messages');
   const div = document.createElement('div');
   div.className = `msg ${role}`;
@@ -266,8 +306,9 @@ function appendMessage(role, content, extraBadge = '') {
     div.appendChild(actions);
   }
 
-  box.appendChild(div);
-  box.scrollTop = box.scrollHeight;
+  ensureTurnSpacerAtEnd();
+  box.insertBefore(div, turnSpacer);
+  if (opts.scroll !== false) box.scrollTop = box.scrollHeight;
   return body;
 }
 
@@ -283,6 +324,8 @@ async function loadSessions(selectFirst = false) {
 async function loadMessages(sessionId) {
   const box = document.getElementById('messages');
   box.innerHTML = '';
+  lastUserEl = null;
+  turnSpacer.style.height = '0px';
   if (!sessionId) {
     document.getElementById('compassBar').textContent = 'Topik: sesi baru';
     return;
@@ -575,6 +618,7 @@ function onKey(e) {
 
 async function sendOrStop() {
   if (activeAbort) {
+    fetch('/api/stop', { method: 'POST' }).catch(() => {});
     activeAbort.abort();
     return;
   }
@@ -590,7 +634,7 @@ async function sendOrStop() {
   btn.textContent = 'Stop';
   activeAbort = new AbortController();
 
-  const userBody = appendMessage('user', text || '');
+  const userBody = appendMessage('user', text || '', '', { scroll: false });
   if (atts.length) {
     const mediaBox = document.createElement('div');
     mediaBox.className = 'msg-attach';
@@ -603,7 +647,10 @@ async function sendOrStop() {
     });
     userBody.parentElement.insertBefore(mediaBox, userBody);
   }
-  const assistantBody = appendMessage('assistant', '');
+  const assistantBody = appendMessage('assistant', '', '', { scroll: false });
+  const userDiv = userBody.parentElement;
+  pinUserBubbleToTop(userDiv);
+  requestAnimationFrame(() => pinUserBubbleToTop(userDiv));
   const tpsPill = document.getElementById('tpsPill');
   const started = performance.now();
   let outText = '';
@@ -615,9 +662,7 @@ async function sendOrStop() {
   const msgBox = document.getElementById('messages');
 
   const isNearBottom = () => (msgBox.scrollHeight - msgBox.scrollTop - msgBox.clientHeight) < 120;
-  const smartScroll = (stick) => {
-    if (stick) msgBox.scrollTop = msgBox.scrollHeight;
-  };
+  const smartScroll = () => {};
   const stopSmooth = () => {
     if (rafId !== null) {
       cancelAnimationFrame(rafId);
@@ -631,6 +676,7 @@ async function sendOrStop() {
     if (streamDone) {
       shownLen = outText.length;
       assistantBody.innerHTML = renderMd(outText);
+      updateTurnBottomSpace();
       smartScroll(stick);
       return;
     }
@@ -715,8 +761,7 @@ async function sendOrStop() {
           }
           chip.classList.toggle('done', isDone);
           chip.innerHTML = `${GEAR_SVG}<span>${esc(tName)}</span>`;
-          const box = document.getElementById('messages');
-          box.scrollTop = box.scrollHeight;
+
         } else if (ev.type === 'delta') {
           stopThinking();
           if (toolStrip) {
@@ -759,8 +804,7 @@ async function sendOrStop() {
             else parent.appendChild(fcWrap);
           }
           fcWrap.appendChild(buildFileCardEl(ev.file));
-          const box = document.getElementById('messages');
-          box.scrollTop = box.scrollHeight;
+
         } else if (ev.type === 'error') {
           stopThinking();
           assistantBody.innerHTML = `<span class="err-msg">Error: ${esc(ev.error)}</span>`;
@@ -789,9 +833,9 @@ async function sendOrStop() {
 }
 
 async function shutdownServer() {
-  if (!confirm('Matikan server SOLUS sekarang?')) return;
+  if (!confirm('Kembali ke menu utama SOLUS?')) return;
   try { await api('/api/shutdown', { method: 'POST' }); } catch (_) {}
-  document.body.innerHTML = '<div style="padding:28px;color:#fbbf24;text-align:center;">SOLUS dimatikan. Kamu bisa menutup tab ini.</div>';
+  document.body.innerHTML = '<div style="padding:28px;color:#fbbf24;text-align:center;">Kembali ke menu utama SOLUS di Termux. Kamu bisa menutup tab ini.</div>';
 }
 
 (async function init() {
@@ -803,19 +847,72 @@ async function shutdownServer() {
 })();
 
 (function bindVisualViewport() {
-  const vv = window.visualViewport;
-  if (!vv) return;
-  const sync = () => {
-    document.documentElement.style.setProperty('--vvh', `${Math.round(vv.height)}px`);
-    document.documentElement.style.setProperty('--vvt', `${Math.round(vv.offsetTop)}px`);
-    window.scrollTo(0, 0);
-    const box = document.getElementById('messages');
-    if (box) box.scrollTop = box.scrollHeight;
-  };
-  vv.addEventListener('resize', sync);
-  vv.addEventListener('scroll', sync);
-  window.addEventListener('resize', sync);
-  sync();
+  const input = document.getElementById('input');
+  const headerEl = document.querySelector('header');
+  const mainEl = document.querySelector('.main');
+  const chatWrapEl = document.querySelector('.chat-wrap');
+  const compassEl = document.getElementById('compassBar');
+  const msgEl = document.getElementById('messages');
+  let viewportTimer = null;
+
+  function lockOuterScroll() {
+    if (mainEl && mainEl.scrollTop !== 0) mainEl.scrollTop = 0;
+    if (chatWrapEl && chatWrapEl.scrollTop !== 0) chatWrapEl.scrollTop = 0;
+    if (document.documentElement.scrollTop !== 0) document.documentElement.scrollTop = 0;
+    if (document.body && document.body.scrollTop !== 0) document.body.scrollTop = 0;
+    if (window.scrollY !== 0 || window.scrollX !== 0) window.scrollTo(0, 0);
+  }
+
+  function updateVisualViewport() {
+    const vv = window.visualViewport;
+    const height = Math.max(1, Math.round(vv ? vv.height : window.innerHeight));
+    const offsetTop = vv ? Math.max(0, Math.round(vv.offsetTop)) : 0;
+    document.documentElement.style.setProperty('--app-height', `${height}px`);
+    document.documentElement.style.setProperty('--app-top', `${offsetTop}px`);
+    if (document.body) {
+      document.body.style.top = `${offsetTop}px`;
+      document.body.style.height = `${height}px`;
+    }
+    if (mainEl) {
+      const headerH = headerEl ? headerEl.getBoundingClientRect().height : 0;
+      const panelH = Math.max(100, Math.floor(height - headerH));
+      mainEl.style.height = `${panelH}px`;
+      mainEl.style.maxHeight = `${panelH}px`;
+      mainEl.style.flex = '0 0 auto';
+      if (chatWrapEl) {
+        chatWrapEl.style.height = `${panelH}px`;
+        chatWrapEl.style.maxHeight = `${panelH}px`;
+        chatWrapEl.style.flex = '1 1 auto';
+      }
+    }
+    if (typeof updateTurnBottomSpace === 'function') updateTurnBottomSpace();
+    lockOuterScroll();
+  }
+
+  function scheduleViewportSync() {
+    updateVisualViewport();
+    window.requestAnimationFrame(() => updateVisualViewport());
+    if (viewportTimer !== null) window.clearTimeout(viewportTimer);
+    viewportTimer = window.setTimeout(() => {
+      viewportTimer = null;
+      updateVisualViewport();
+    }, 280);
+  }
+
+  if (mainEl) mainEl.addEventListener('scroll', lockOuterScroll, { passive: true });
+  if (chatWrapEl) chatWrapEl.addEventListener('scroll', lockOuterScroll, { passive: true });
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', updateVisualViewport);
+    window.visualViewport.addEventListener('scroll', updateVisualViewport);
+  }
+  window.addEventListener('resize', updateVisualViewport);
+  window.addEventListener('scroll', lockOuterScroll, { passive: true });
+  if (input) {
+    input.addEventListener('focus', scheduleViewportSync);
+    input.addEventListener('blur', scheduleViewportSync);
+  }
+  updateVisualViewport();
+  window.__solusSyncViewport = updateVisualViewport;
 })();
 
 
@@ -867,3 +964,4 @@ async function onFilePicked(e) {
   };
   reader.readAsDataURL(file);
 }
+

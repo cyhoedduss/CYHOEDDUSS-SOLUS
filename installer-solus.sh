@@ -36,9 +36,9 @@ else
 fi
 mkdir -p "$SOLUS_DIR/data"
 
-echo "[4/5] Memasang dependensi Python (LiteRT-LM + build tools)..."
+echo "[4/5] Memasang dependensi Python (LiteRT-LM + prompt_toolkit + build tools)..."
 python3 -m pip install --no-cache-dir --upgrade pip setuptools wheel
-python3 -m pip install --no-cache-dir --upgrade litert-lm
+python3 -m pip install --no-cache-dir --upgrade litert-lm "prompt_toolkit>=3.0"
 
 echo "[5/5] Memasang CYHOEDDUSS-SOLUS..."
 python3 -m pip install --no-build-isolation --no-deps -e "$SOLUS_DIR"

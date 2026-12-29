@@ -115,11 +115,18 @@ def _run_web_ui(app: SolusApp, cfg: SolusConfig, *, open_browser: bool) -> int:
         threading.Thread(target=_preload_model, daemon=True).start()
     if open_browser:
         _open_browser_async(url)
+    back_to_menu = False
     try:
         server.serve_forever()
+        back_to_menu = True
     except KeyboardInterrupt:
-        pass
-    return 0
+        back_to_menu = False
+    finally:
+        try:
+            server.server_close()
+        except Exception:
+            pass
+    return 10 if back_to_menu else 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -140,7 +147,6 @@ def main(argv: list[str] | None = None) -> int:
 
     from solus.ui.launcher import play_closing_wave, run_launcher
 
-    mode = ""
     if args.web:
         mode = "web"
     elif args.curses:
@@ -151,19 +157,27 @@ def main(argv: list[str] | None = None) -> int:
         mode = run_launcher(app)
 
     rc = 0
-    if mode == "curses":
-        try:
-            from solus.ui.hermes_ui import run_hermes_ui
-        except ImportError:
-            from solus.ui.curses_ui import run_curses_ui
-            rc = run_curses_ui(app)
+    while True:
+        if mode == "curses":
+            try:
+                from solus.ui.hermes_ui import run_hermes_ui
+            except ImportError:
+                from solus.ui.curses_ui import run_curses_ui
+                rc = run_curses_ui(app)
+            else:
+                rc = run_hermes_ui(app)
+        elif mode == "plain":
+            from solus.ui.plain import run_plain_ui
+            rc = run_plain_ui(app)
+        elif mode == "web":
+            rc = _run_web_ui(app, cfg, open_browser=not args.no_browser)
         else:
-            rc = run_hermes_ui(app)
-    elif mode == "plain":
-        from solus.ui.plain import run_plain_ui
-        rc = run_plain_ui(app)
-    elif mode == "web":
-        rc = _run_web_ui(app, cfg, open_browser=not args.no_browser)
+            rc = 0
+            break
+        if rc == 10:
+            mode = run_launcher(app)
+            continue
+        break
 
     play_closing_wave(app)
     sys.stdout.flush()

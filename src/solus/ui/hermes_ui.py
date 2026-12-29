@@ -170,6 +170,7 @@ class SolusHermesUI:
         self._last_term_size: tuple[int, int] | None = None
         self._resizing = False
 
+        self._return_code = 0
         self._busy = False
         self._cancel_event = threading.Event()
         self._turn_count = 0
@@ -380,6 +381,47 @@ class SolusHermesUI:
             f"({_GOLD}Tab{_MUTED} autocomplete / tool drawer).{_RST}"
         )
         self._emit_scrollback(block)
+        self._render_history()
+
+    def _render_history(self) -> None:
+        try:
+            rows = self.solus_app.store.list_messages(self.session_id, limit=40)
+        except Exception:
+            rows = []
+        if not rows:
+            return
+        model = self._short_model()
+        chunks: list[str] = []
+        for row in rows:
+            role = str(row.get("role") or "")
+            raw = str(row.get("content") or "").strip()
+            if not raw:
+                continue
+            if role == "user":
+                cleaned = re.sub(r"\[FILE:[^\]]+\]\s*", "", raw).strip() or raw
+                wrapped_user = "\n".join(
+                    textwrap.wrap(
+                        cleaned,
+                        width=max(20, self._box_width()),
+                        initial_indent="● ",
+                        subsequent_indent="  ",
+                        break_long_words=False,
+                        break_on_hyphens=False,
+                    )
+                    or [f"● {cleaned}"]
+                )
+                chunks.append(
+                    f"{self._status_divider(include_timer=False)}\n"
+                    f"{_BOLD}{_GOLD}{wrapped_user}{_RST}"
+                )
+            elif role == "assistant":
+                lines = [self._box_top(model)]
+                for ln in raw.splitlines():
+                    lines.append(self._wrap_md_line(ln))
+                lines.append(self._box_bottom())
+                chunks.append("\n".join(lines))
+        if chunks:
+            self._emit_scrollback("\n".join(chunks))
 
     def _shimmer_thinking_fragments(self, text: str, step: int) -> list[tuple[str, str]]:
         dots = "." * ((step // 3) % 4)
@@ -647,7 +689,11 @@ class SolusHermesUI:
         """Process one user input line; return False to exit."""
         if text.startswith("/"):
             res = handle_slash_command(text, self.solus_app, self.session_id, color=True)
+            if res.back_to_menu:
+                self._return_code = 10
+                return False
             if res.should_exit:
+                self._return_code = 0
                 return False
             if res.clear_screen:
                 with self._lock:
@@ -657,10 +703,13 @@ class SolusHermesUI:
                 out.flush()
                 self._render_header()
                 return True
+            switched = bool(res.new_session_id and res.new_session_id != self.session_id)
             if res.new_session_id:
                 self.session_id = res.new_session_id
             if res.output:
                 self._emit_scrollback(res.output)
+            if switched:
+                self._render_history()
             if res.prompt_override is None:
                 return True
             prompt = res.prompt_override
@@ -976,7 +1025,7 @@ class SolusHermesUI:
         finally:
             self._stop_spinner()
             self._app = None
-        return 0
+        return self._return_code
 
 
 def run_hermes_ui(app: Any) -> int:
@@ -1007,6 +1056,7 @@ def run_hermes_ui(app: Any) -> int:
 
     ui = SolusHermesUI(app)
     rc = ui.run()
-    sys.stdout.write(f"{_BOLD}{_GOLD}✦{_RST} {_MUTED}SOLUS closed.{_RST}\n")
-    sys.stdout.flush()
+    if rc != 10:
+        sys.stdout.write(f"{_BOLD}{_GOLD}✦{_RST} {_MUTED}SOLUS closed.{_RST}\n")
+        sys.stdout.flush()
     return rc
