@@ -762,6 +762,7 @@ class SolusHermesUI:
                     prompt,
                     display_text=display_text,
                     images=images or None,
+                    cancel_check=self._cancel_event.is_set,
                 )
                 for piece in gen:
                     if self._cancel_event.is_set():
@@ -961,6 +962,12 @@ class SolusHermesUI:
         def _handle_ctrl_c(event) -> None:
             if self._busy:
                 self._cancel_event.set()
+                cancel_fn = getattr(self.solus_app.engine, "cancel_active", None)
+                if callable(cancel_fn):
+                    try:
+                        cancel_fn()
+                    except Exception:
+                        pass
                 self._emit_scrollback(f"{_MUTED}Cancelling...{_RST}")
                 return
             if input_area.buffer.text:

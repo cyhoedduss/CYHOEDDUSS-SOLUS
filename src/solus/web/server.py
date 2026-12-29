@@ -207,8 +207,16 @@ def _make_handler(app: SolusApp):
                     self._send_json({"title": "", "messages": []})
                     return
                 sess = app.store.get_session(sid)
-                msgs = app.store.list_messages(sid)
-                self._send_json({"title": sess["title"] if sess else "", "messages": msgs})
+                try:
+                    limit = max(1, min(200, int((qs.get("limit") or ["40"])[0])))
+                except ValueError:
+                    limit = 40
+                before_raw = (qs.get("before_id") or [""])[0].strip()
+                before_id = int(before_raw) if before_raw.isdigit() else None
+                rows = app.store.list_messages(sid, limit=limit + 1, before_id=before_id)
+                has_more = len(rows) > limit
+                msgs = rows[-limit:] if has_more else rows
+                self._send_json({"title": sess["title"] if sess else "", "messages": msgs, "has_more": has_more})
                 return
             if path == "/api/memories":
                 self._send_json({"memories": app.store.list_memories()})

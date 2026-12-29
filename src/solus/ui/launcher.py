@@ -165,12 +165,14 @@ def _settings_menu(app: Any, color: bool) -> None:
             ("8", "Temperature", f"{s.temperature:.2f}"),
             ("9", "Persona", persona_short or "-"),
             ("10", "OpenAI API", api_short),
+            ("11", "Vision", "ON" if getattr(s, "vision_enabled", False) else "OFF"),
+            ("12", "Tool Call", "ON" if getattr(s, "tools_enabled", False) else "OFF"),
         ]
         for num, label, val in rows:
             num_s = num.rjust(2)
             lbl_s = label.ljust(11)
             if color:
-                val_col = GREEN if val in ("GPU", "disk", "litert") else ""
+                val_col = GREEN if val in ("GPU", "disk", "litert", "ON") else (MUTED if val == "OFF" else "")
                 val_fmt = f"{val_col}{val}{RESET}" if val_col else val
                 print(f"  {GOLD_BOLD}{num_s}{RESET}  {GOLD}{lbl_s}{RESET} {MUTED}:{RESET} {val_fmt}")
             else:
@@ -254,6 +256,14 @@ def _settings_menu(app: Any, color: bool) -> None:
                 _pause_notice("✓ Persona saved", color)
         elif choice == "10":
             _edit_openai_settings(app, color)
+        elif choice == "11":
+            nxt = not bool(getattr(s, "vision_enabled", False))
+            app.apply_settings({"vision_enabled": nxt})
+            _pause_notice(f"✓ Vision set to {'ON' if nxt else 'OFF'}", color)
+        elif choice == "12":
+            nxt = not bool(getattr(s, "tools_enabled", False))
+            app.apply_settings({"tools_enabled": nxt})
+            _pause_notice(f"✓ Tool Calling set to {'ON' if nxt else 'OFF'}", color)
 
 
 def run_launcher(app: Any) -> str:
@@ -280,6 +290,8 @@ def run_launcher(app: Any) -> str:
         st = app.engine.status()
         tools_n = len(available_tools(include_memory=True, include_files=True))
         backend_str = (app.settings.backend or "gpu").upper()
+        vision_on = bool(getattr(app.settings, "vision_enabled", False))
+        tools_on = bool(getattr(app.settings, "tools_enabled", False))
 
         if color:
             print(f"\n  {GOLD_BOLD}✦  CYHOEDDUSS-SOLUS  v{__version__}  ✦{RESET}")
@@ -287,7 +299,9 @@ def run_launcher(app: Any) -> str:
             print(f"  {MUTED}Local-first AI  ·  LiteRT-LM{RESET}\n")
             print(f"  {GOLD}Engine{RESET}  {MUTED}:{RESET} {st.engine} · {GREEN}{backend_str}{RESET}")
             print(f"  {GOLD}Model{RESET}   {MUTED}:{RESET} {_short_model(app)}")
-            print(f"  {GOLD}Tools{RESET}   {MUTED}:{RESET} {GREEN}{tools_n} active{RESET}\n")
+            vis_s = f"{GREEN}ON{RESET}" if vision_on else f"{MUTED}OFF{RESET}"
+            tl_s = f"{GREEN}ON ({tools_n}){RESET}" if tools_on else f"{MUTED}OFF{RESET}"
+            print(f"  {GOLD}Vision{RESET}  {MUTED}:{RESET} {vis_s}  {MUTED}·{RESET}  {GOLD}Tools{RESET} {MUTED}:{RESET} {tl_s}\n")
             print(_line(color, w))
             print(f"  {GOLD_BOLD}1{RESET}  Web UI     {MUTED}·  Browser chat & upload{RESET}")
             print(f"  {GOLD_BOLD}2{RESET}  Curses UI  {MUTED}·  Full-screen terminal{RESET}")
@@ -300,7 +314,7 @@ def run_launcher(app: Any) -> str:
             print(_line(color, w))
             print(f"  Engine : {st.engine} ({backend_str})")
             print(f"  Model  : {_short_model(app)}")
-            print(f"  Tools  : {tools_n} active\n")
+            print(f"  Vision : {'ON' if vision_on else 'OFF'}  ·  Tools : {'ON (' + str(tools_n) + ')' if tools_on else 'OFF'}\n")
             print(_line(color, w))
             print("  1  Web UI     -  Browser chat & upload")
             print("  2  Curses UI  -  Full-screen terminal")

@@ -321,6 +321,74 @@ async function loadSessions(selectFirst = false) {
   return sessions;
 }
 
+const PAGE_MSG_LIMIT = 35;
+
+function createMsgEl(role, content, extraBadge = '') {
+  const div = document.createElement('div');
+  div.className = `msg ${role}`;
+  const body = document.createElement('div');
+  body.className = 'msg-body';
+  body.innerHTML = renderMd(role === 'user' ? cleanUserHistory(content) : content);
+  div.appendChild(body);
+  if (extraBadge) {
+    const note = document.createElement('div');
+    note.className = 'tool-note';
+    note.innerHTML = `<span class="mem-badge">${esc(extraBadge)}</span>`;
+    div.appendChild(note);
+  }
+  if (role === 'assistant') {
+    const actions = document.createElement('div');
+    actions.className = 'msg-actions';
+    const btn = document.createElement('button');
+    btn.className = 'copy-btn';
+    btn.textContent = 'Salin';
+    btn.onclick = () => {
+      navigator.clipboard?.writeText(body.innerText || content || '').catch(() => {});
+      btn.textContent = 'Tersalin';
+      setTimeout(() => { btn.textContent = 'Salin'; }, 1200);
+    };
+    actions.appendChild(btn);
+    div.appendChild(actions);
+  }
+  return div;
+}
+
+function attachLoadMoreBtn(box, sessionId, oldestId) {
+  const oldBtn = document.getElementById('loadMoreBtn');
+  if (oldBtn) oldBtn.remove();
+  if (!oldestId) return;
+  const wrap = document.createElement('div');
+  wrap.id = 'loadMoreBtn';
+  wrap.style.cssText = 'text-align:center;margin:2px 0 6px;';
+  const btn = document.createElement('button');
+  btn.className = 'sm';
+  btn.textContent = 'Muat pesan lebih lama';
+  btn.onclick = async () => {
+    btn.disabled = true;
+    btn.textContent = 'Memuat...';
+    try {
+      const prevH = box.scrollHeight;
+      const prevTop = box.scrollTop;
+      const more = await api(`/api/messages?session_id=${encodeURIComponent(sessionId)}&limit=${PAGE_MSG_LIMIT}&before_id=${encodeURIComponent(oldestId)}`);
+      const older = more.messages || [];
+      const frag = document.createDocumentFragment();
+      for (const m of older) frag.appendChild(createMsgEl(m.role, m.content));
+      wrap.after(frag);
+      box.scrollTop = prevTop + (box.scrollHeight - prevH);
+      if (more.has_more && older.length) {
+        attachLoadMoreBtn(box, sessionId, older[0].id);
+      } else {
+        wrap.remove();
+      }
+    } catch (_) {
+      btn.disabled = false;
+      btn.textContent = 'Coba lagi';
+    }
+  };
+  wrap.appendChild(btn);
+  box.insertBefore(wrap, box.firstChild);
+}
+
 async function loadMessages(sessionId) {
   const box = document.getElementById('messages');
   box.innerHTML = '';
@@ -330,12 +398,16 @@ async function loadMessages(sessionId) {
     document.getElementById('compassBar').textContent = 'Topik: sesi baru';
     return;
   }
-  const data = await api(`/api/messages?session_id=${encodeURIComponent(sessionId)}`);
+  const data = await api(`/api/messages?session_id=${encodeURIComponent(sessionId)}&limit=${PAGE_MSG_LIMIT}`);
   document.getElementById('compassBar').textContent = `Topik: ${data.title || 'siap mengobrol'}`;
-  for (const m of (data.messages || [])) {
+  const msgs = data.messages || [];
+  for (const m of msgs) {
     appendMessage(m.role, m.content);
   }
-  if (!(data.messages || []).length) {
+  if (data.has_more && msgs.length) {
+    attachLoadMoreBtn(box, sessionId, msgs[0].id);
+  }
+  if (!msgs.length) {
     appendMessage('assistant', 'Halo Partner! SOLUS v2 siap menggunakan model `.litertlm`. Tulis pesan di bawah untuk mulai.');
   }
 }

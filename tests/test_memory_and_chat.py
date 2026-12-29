@@ -67,5 +67,18 @@ class TestMemoryAndChat(unittest.TestCase):
             store.close()
 
 
+    def test_store_list_messages_pagination(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SolusStore(Path(tmp) / "solus.db")
+            sess = store.create_session("Panjang")
+            for i in range(1, 11):
+                store.add_message(sess["id"], "user", f"msg-{i}")
+            latest = store.list_messages(sess["id"], limit=4)
+            self.assertEqual([m["content"] for m in latest], ["msg-7", "msg-8", "msg-9", "msg-10"])
+            older = store.list_messages(sess["id"], limit=4, before_id=latest[0]["id"])
+            self.assertEqual([m["content"] for m in older], ["msg-3", "msg-4", "msg-5", "msg-6"])
+            store.close()
+
+
 if __name__ == "__main__":
     unittest.main()

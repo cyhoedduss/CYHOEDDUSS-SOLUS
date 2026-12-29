@@ -614,6 +614,12 @@ def run_plain_ui(app: Any) -> int:
                 _model_divider(model_label, color, real_out)
                 real_out.flush()
             except KeyboardInterrupt:
+                cancel_fn = getattr(app.engine, "cancel_active", None)
+                if callable(cancel_fn):
+                    try:
+                        cancel_fn()
+                    except Exception:
+                        pass
                 _finish_header()
                 real_out.write(colorizer.flush() + (f"\n{MUTED}(stopped){RESET}\n" if color else "\n(stopped)\n"))
                 real_out.flush()

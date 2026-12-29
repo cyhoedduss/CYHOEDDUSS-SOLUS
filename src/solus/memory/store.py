@@ -143,18 +143,36 @@ class SolusStore:
             mid = cur.lastrowid
         return {"id": mid, "session_id": session_id, "role": role, "content": content, "created_at": ts}
 
-    def list_messages(self, session_id: str, limit: int = 100) -> list[dict[str, Any]]:
+    def list_messages(
+        self,
+        session_id: str,
+        limit: int = 100,
+        *,
+        before_id: int | None = None,
+    ) -> list[dict[str, Any]]:
         with self._lock:
-            rows = self._conn.execute(
-                """
-                SELECT id, session_id, role, content, created_at
-                FROM messages
-                WHERE session_id = ?
-                ORDER BY id DESC
-                LIMIT ?
-                """,
-                (session_id, limit),
-            ).fetchall()
+            if before_id is not None:
+                rows = self._conn.execute(
+                    """
+                    SELECT id, session_id, role, content, created_at
+                    FROM messages
+                    WHERE session_id = ? AND id < ?
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """,
+                    (session_id, int(before_id), limit),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    """
+                    SELECT id, session_id, role, content, created_at
+                    FROM messages
+                    WHERE session_id = ?
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """,
+                    (session_id, limit),
+                ).fetchall()
         rows.reverse()
         return [dict(r) for r in rows]
 
