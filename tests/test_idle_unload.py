@@ -18,6 +18,7 @@ class IdleUnloadTest(unittest.TestCase):
         self.engine._arm_idle_timer()
         self.engine._idle_timer.join(1)
         self.assertIsNone(self.engine._engine)
+        self.assertTrue(self.engine.status().to_dict()["idle_unloaded"])
 
     def test_no_timer_while_busy_or_disabled(self):
         self.engine._busy = 1

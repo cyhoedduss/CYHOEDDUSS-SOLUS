@@ -90,6 +90,7 @@ class LiteRTEngine(BaseEngine):
         self._active_conv_sig: tuple[Any, ...] | None = None
         self._inflight_conv: Any = None
         self._busy = 0
+        self._idle_unloaded = False
         self._idle_timer: threading.Timer | None = None
         try:
             minutes = float(os.environ.get("SOLUS_IDLE_UNLOAD_MIN", "10"))
@@ -164,6 +165,7 @@ class LiteRTEngine(BaseEngine):
                 detail=detail,
                 extra={
                     "loaded": loaded,
+                    "idle_unloaded": self._idle_unloaded and not loaded,
                     "sdk_available": sdk_ok,
                     "cache": self.settings.cache,
                     "max_num_tokens": self.settings.max_num_tokens,
@@ -228,6 +230,7 @@ class LiteRTEngine(BaseEngine):
                 self._engine = None
                 print(f"[SOLUS] Gagal memuat model: {exc}", flush=True)
                 raise
+            self._idle_unloaded = False
             self._arm_idle_timer()
             emit_tool_event("model_load", "Model siap", "done")
             print(
@@ -308,6 +311,7 @@ class LiteRTEngine(BaseEngine):
                 return
             print("[SOLUS] Model menganggur — dilepas dari RAM.", flush=True)
             self.unload()
+            self._idle_unloaded = True
         gc.collect()
 
     def reset_conversation(self) -> None:

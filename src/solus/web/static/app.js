@@ -226,9 +226,9 @@ async function refreshStatus() {
     const mod = document.getElementById('modelPill');
     modelLoaded = !!st.loaded;
     dot.classList.toggle('on', !!st.online);
-    txt.textContent = st.online ? 'ONLINE' : 'OFFLINE';
+    txt.textContent = !st.online ? 'OFFLINE' : (st.idle_unloaded ? 'MODEL TIDUR' : 'ONLINE');
     eng.textContent = `${st.engine || 'litert'}${st.backend ? ' · ' + st.backend : ''}`;
-    mod.textContent = `model: ${st.model || '-'}`;
+    mod.textContent = `model: ${st.model || '-'}${st.idle_unloaded ? ' (dilepas, menganggur)' : ''}`;
   } catch (_) {
     document.getElementById('srvDot').classList.remove('on');
     document.getElementById('srvText').textContent = 'OFFLINE';
