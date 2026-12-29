@@ -988,7 +988,21 @@ async function shutdownServer() {
     if (window.scrollY !== 0 || window.scrollX !== 0) window.scrollTo(0, 0);
   }
 
+  // Android (Chrome/Firefox) sudah mengubah tinggi layout sendiri lewat
+  // interactive-widget=resizes-content. Tinggi piksel dari JS selalu telat
+  // beberapa frame sehingga kotak input melompat, jadi serahkan ke CSS.
+  const nativeResize = /Android/.test(navigator.userAgent) && /Chrome|Firefox/.test(navigator.userAgent);
+
   function updateVisualViewport() {
+    if (nativeResize) {
+      if (spaceTimer !== null) window.clearTimeout(spaceTimer);
+      spaceTimer = window.setTimeout(() => {
+        spaceTimer = null;
+        if (typeof updateTurnBottomSpace === 'function') updateTurnBottomSpace();
+      }, 150);
+      lockOuterScroll();
+      return;
+    }
     const vv = window.visualViewport;
     const height = Math.max(1, Math.round(vv ? vv.height : window.innerHeight));
     const offsetTop = vv ? Math.max(0, Math.round(vv.offsetTop)) : 0;
