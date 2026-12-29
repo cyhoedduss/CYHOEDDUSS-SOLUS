@@ -977,6 +977,8 @@ async function shutdownServer() {
   const msgEl = document.getElementById('messages');
   let viewportTimer = null;
   let vvRafId = null;
+  let lastViewportKey = '';
+  let spaceTimer = null;
 
   function lockOuterScroll() {
     if (mainEl && mainEl.scrollTop !== 0) mainEl.scrollTop = 0;
@@ -990,6 +992,13 @@ async function shutdownServer() {
     const vv = window.visualViewport;
     const height = Math.max(1, Math.round(vv ? vv.height : window.innerHeight));
     const offsetTop = vv ? Math.max(0, Math.round(vv.offsetTop)) : 0;
+    const headerH = headerEl ? headerEl.getBoundingClientRect().height : 0;
+    const key = `${height}|${offsetTop}|${headerH}`;
+    if (key === lastViewportKey) {
+      lockOuterScroll();
+      return;
+    }
+    lastViewportKey = key;
     document.documentElement.style.setProperty('--app-height', `${height}px`);
     document.documentElement.style.setProperty('--app-top', `${offsetTop}px`);
     if (document.body) {
@@ -997,7 +1006,6 @@ async function shutdownServer() {
       document.body.style.height = `${height}px`;
     }
     if (mainEl) {
-      const headerH = headerEl ? headerEl.getBoundingClientRect().height : 0;
       const panelH = Math.max(100, Math.floor(height - headerH));
       mainEl.style.height = `${panelH}px`;
       mainEl.style.maxHeight = `${panelH}px`;
@@ -1008,7 +1016,12 @@ async function shutdownServer() {
         chatWrapEl.style.flex = '1 1 auto';
       }
     }
-    if (typeof updateTurnBottomSpace === 'function') updateTurnBottomSpace();
+    // Hitung ulang ruang bawah sekali saja, setelah animasi keyboard selesai.
+    if (spaceTimer !== null) window.clearTimeout(spaceTimer);
+    spaceTimer = window.setTimeout(() => {
+      spaceTimer = null;
+      if (typeof updateTurnBottomSpace === 'function') updateTurnBottomSpace();
+    }, 150);
     lockOuterScroll();
   }
 
