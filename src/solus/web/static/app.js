@@ -275,6 +275,15 @@ function pinUserBubbleToTop(el) {
   box.scrollTo({ top: topTarget, behavior: 'auto' });
 }
 
+// Sesaat setelah kirim, keyboard menutup dan area chat membesar:
+// pasang lagi bubble user di paling atas setiap ukurannya berubah.
+let pinUntil = 0;
+if (window.ResizeObserver) {
+  new ResizeObserver(() => {
+    if (performance.now() < pinUntil && lastUserEl) pinUserBubbleToTop(lastUserEl);
+  }).observe(document.getElementById('messages'));
+}
+
 function appendMessage(role, content, extraBadge = '', opts = {}) {
   const box = document.getElementById('messages');
   const div = document.createElement('div');
@@ -739,6 +748,8 @@ async function sendOrStop() {
   }
   const assistantBody = appendMessage('assistant', '', '', { scroll: false });
   const userDiv = userBody.parentElement;
+  pinUntil = performance.now() + 1500;
+  pinUserBubbleToTop(userDiv);
   requestAnimationFrame(() => pinUserBubbleToTop(userDiv));
   const tpsPill = document.getElementById('tpsPill');
   const started = performance.now();
