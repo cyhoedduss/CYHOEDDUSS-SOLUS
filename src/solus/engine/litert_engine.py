@@ -83,6 +83,8 @@ class LiteRTEngine(BaseEngine):
         self._sdk_ok: bool | None = None
         self._models_cache: list[dict[str, Any]] | None = None
         self._models_cache_ts: float = 0.0
+        self._active_conv: Any = None
+        self._active_conv_sig: tuple[Any, ...] | None = None
 
     def _import_sdk(self) -> Any:
         try:
@@ -178,11 +180,12 @@ class LiteRTEngine(BaseEngine):
             kwargs: dict[str, Any] = {
                 "backend": backend_obj,
                 "max_num_tokens": self.settings.max_num_tokens,
-                "max_num_images": 2,
             }
-            backend_cls = getattr(sdk, "Backend", None)
-            if backend_cls is not None and hasattr(backend_cls, "CPU"):
-                kwargs["vision_backend"] = backend_cls.CPU()
+            if self.settings.vision_enabled:
+                kwargs["max_num_images"] = 2
+                backend_cls = getattr(sdk, "Backend", None)
+                if backend_cls is not None and hasattr(backend_cls, "CPU"):
+                    kwargs["vision_backend"] = backend_cls.CPU()
             if self.settings.cache == "disk":
                 self.config.cache_dir.mkdir(parents=True, exist_ok=True)
                 kwargs["cache_dir"] = str(self.config.cache_dir)
@@ -220,8 +223,15 @@ class LiteRTEngine(BaseEngine):
             )
             return self.status()
 
+    def reset_conversation(self) -> None:
+        with self._lock:
+            self._active_conv = None
+            self._active_conv_sig = None
+
     def unload(self) -> None:
         with self._lock:
+            self._active_conv = None
+            self._active_conv_sig = None
             if self._engine is not None:
                 close_fn = getattr(self._engine, "close", None) or getattr(self._engine, "__exit__", None)
                 if callable(close_fn):
@@ -253,6 +263,7 @@ class LiteRTEngine(BaseEngine):
         tools: list[Callable[..., Any]] | None = None,
         images: list[str] | None = None,
         cancel_check: Callable[[], bool] | None = None,
+        session_id: str | None = None,
     ) -> Iterator[str]:
         if not messages:
             return
@@ -272,29 +283,43 @@ class LiteRTEngine(BaseEngine):
         last_user = history[-1]
         prior = history[:-1]
 
-        conv_kwargs: dict[str, Any] = {}
-        init_messages: list[dict[str, str]] = []
-        if system_parts:
-            init_messages.append({"role": "system", "content": "\n\n".join(system_parts)})
-        init_messages.extend(prior)
-        if init_messages:
-            conv_kwargs["messages"] = init_messages
+        system_joined = "\n\n".join(system_parts)
+        has_images = bool(images) and self.settings.vision_enabled
+        conv_sig = (session_id, system_joined, bool(tools), has_images) if session_id else None
+        conv = None
+        if conv_sig is not None:
+            with self._lock:
+                if self._active_conv is not None and self._active_conv_sig == conv_sig:
+                    conv = self._active_conv
 
-        if tools:
-            conv_kwargs["tools"] = tools
-            conv_kwargs["automatic_tool_calling"] = True
-        if images:
-            conv_kwargs["visual_token_budget"] = 140
+        if conv is None:
+            conv_kwargs: dict[str, Any] = {}
+            init_messages: list[dict[str, str]] = []
+            if system_joined:
+                init_messages.append({"role": "system", "content": system_joined})
+            init_messages.extend(prior)
+            if init_messages:
+                conv_kwargs["messages"] = init_messages
 
-        try:
-            conv = engine.create_conversation(**conv_kwargs)
-        except TypeError:
-            conv_kwargs.pop("tools", None)
-            conv_kwargs.pop("automatic_tool_calling", None)
+            if tools:
+                conv_kwargs["tools"] = tools
+                conv_kwargs["automatic_tool_calling"] = True
+            if has_images:
+                conv_kwargs["visual_token_budget"] = 140
+
             try:
                 conv = engine.create_conversation(**conv_kwargs)
             except TypeError:
-                conv = engine.create_conversation()
+                conv_kwargs.pop("tools", None)
+                conv_kwargs.pop("automatic_tool_calling", None)
+                try:
+                    conv = engine.create_conversation(**conv_kwargs)
+                except TypeError:
+                    conv = engine.create_conversation()
+            if conv_sig is not None:
+                with self._lock:
+                    self._active_conv = conv
+                    self._active_conv_sig = conv_sig
 
         prompt_text = last_user["content"]
         valid_images = [img for img in (images or []) if img and Path(img).is_file()]
@@ -322,6 +347,7 @@ class LiteRTEngine(BaseEngine):
                     stream = conv.send_message_async(message_input)
                 for chunk in stream:
                     if cancel_check and cancel_check():
+                        self.reset_conversation()
                         break
                     text = _extract_text(chunk)
                     if text:
@@ -339,6 +365,7 @@ class LiteRTEngine(BaseEngine):
                     emitted += len(text)
                     yield text
         except Exception as exc:
+            self.reset_conversation()
             print(f"[SOLUS] Error saat inferensi: {exc}", flush=True)
             raise
         finally:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from dataclasses import dataclass
 from typing import Callable, Iterator
 
@@ -106,13 +107,25 @@ class ChatService:
         def _gen() -> Iterator[str]:
             buf: list[str] = []
             try:
+                active_tools = (
+                    get_default_tools(self.store, outputs_dir=self.config.outputs_dir)
+                    if self.settings.tools_enabled
+                    else None
+                )
+                extra_kwargs = {}
+                try:
+                    if "session_id" in inspect.signature(self.engine.stream_chat).parameters:
+                        extra_kwargs["session_id"] = sid
+                except (TypeError, ValueError):
+                    pass
                 for delta in self.engine.stream_chat(
                     messages,
                     max_tokens=self.settings.max_tokens,
                     temperature=self.settings.temperature,
-                    tools=get_default_tools(self.store, outputs_dir=self.config.outputs_dir),
+                    tools=active_tools,
                     images=images,
                     cancel_check=cancel_check,
+                    **extra_kwargs,
                 ):
                     buf.append(delta)
                     yield delta

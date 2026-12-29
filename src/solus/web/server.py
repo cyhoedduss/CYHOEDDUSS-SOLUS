@@ -62,6 +62,7 @@ class SolusApp:
                 or new_settings.backend != current.backend
                 or new_settings.cache != current.cache
                 or new_settings.max_num_tokens != current.max_num_tokens
+                or new_settings.vision_enabled != current.vision_enabled
                 or new_settings.openai_base_url != current.openai_base_url
                 or new_settings.openai_api_key != current.openai_api_key
                 or new_settings.openai_model != current.openai_model
@@ -74,6 +75,10 @@ class SolusApp:
                 except Exception:
                     pass
                 self.engine = create_engine(self.config, new_settings)
+            elif new_settings.tools_enabled != current.tools_enabled:
+                reset_fn = getattr(self.engine, "reset_conversation", None)
+                if callable(reset_fn):
+                    reset_fn()
             self.chat.set_engine(self.engine, new_settings)
             return new_settings
 
@@ -261,6 +266,8 @@ def _make_handler(app: SolusApp):
             if path == "/api/memories":
                 try:
                     mem = app.store.add_memory(str(data.get("content") or ""), str(data.get("tag") or "umum"))
+                    if callable(getattr(app.engine, "reset_conversation", None)):
+                        app.engine.reset_conversation()
                     self._send_json({"memory": mem}, 201)
                 except ValueError as exc:
                     self._send_json({"error": str(exc)}, 400)
@@ -271,6 +278,8 @@ def _make_handler(app: SolusApp):
                     saved = app.config.save_persona(DEFAULT_PERSONA_PROMPT)
                 else:
                     saved = app.config.save_persona(str(data.get("persona") or ""))
+                if callable(getattr(app.engine, "reset_conversation", None)):
+                    app.engine.reset_conversation()
                 self._send_json({"persona": saved})
                 return
 
@@ -315,11 +324,15 @@ def _make_handler(app: SolusApp):
             if path.startswith("/api/sessions/"):
                 sid = path[len("/api/sessions/") :].strip("/")
                 ok = app.store.delete_session(sid)
+                if ok and callable(getattr(app.engine, "reset_conversation", None)):
+                    app.engine.reset_conversation()
                 self._send_json({"ok": ok}, 200 if ok else 404)
                 return
             if path.startswith("/api/memories/"):
                 mid = path[len("/api/memories/") :].strip("/")
                 ok = app.store.delete_memory(mid)
+                if ok and callable(getattr(app.engine, "reset_conversation", None)):
+                    app.engine.reset_conversation()
                 self._send_json({"ok": ok}, 200 if ok else 404)
                 return
 

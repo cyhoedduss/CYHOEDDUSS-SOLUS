@@ -36,6 +36,8 @@ class RuntimeSettings:
     cpu_threads: int = 2
     max_tokens: int = 512
     temperature: float = 0.7
+    vision_enabled: bool = True
+    tools_enabled: bool = True
     openai_base_url: str = ""
     openai_api_key: str = ""
     openai_model: str = ""
@@ -48,6 +50,8 @@ class RuntimeSettings:
         cpu_threads = max(1, min(16, int(self.cpu_threads or 2)))
         max_tokens = max(64, min(8192, int(self.max_tokens or 512)))
         temperature = max(0.0, min(2.0, float(self.temperature)))
+        vision_enabled = bool(self.vision_enabled)
+        tools_enabled = bool(self.tools_enabled)
         return RuntimeSettings(
             engine=engine,
             model_path=str(self.model_path or "").strip(),
@@ -57,6 +61,8 @@ class RuntimeSettings:
             cpu_threads=cpu_threads,
             max_tokens=max_tokens,
             temperature=temperature,
+            vision_enabled=vision_enabled,
+            tools_enabled=tools_enabled,
             openai_base_url=str(self.openai_base_url or "").strip().rstrip("/"),
             openai_api_key=str(self.openai_api_key or "").strip(),
             openai_model=str(self.openai_model or "").strip(),

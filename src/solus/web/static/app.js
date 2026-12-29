@@ -533,6 +533,22 @@ async function renderModelsTab(body) {
       </div>
     </div>
     <div class="row-inline">
+      <div>
+        <label class="field-label">Mode Vision</label>
+        <select id="setVision">
+          <option value="1" ${st.vision_enabled !== false ? 'selected' : ''}>Aktif</option>
+          <option value="0" ${st.vision_enabled === false ? 'selected' : ''}>Nonaktif (hemat RAM)</option>
+        </select>
+      </div>
+      <div>
+        <label class="field-label">Tool Calling</label>
+        <select id="setTools">
+          <option value="1" ${st.tools_enabled !== false ? 'selected' : ''}>Aktif</option>
+          <option value="0" ${st.tools_enabled === false ? 'selected' : ''}>Nonaktif (prefill cepat)</option>
+        </select>
+      </div>
+    </div>
+    <div class="row-inline">
       <button class="primary" onclick="saveSettings()">Simpan &amp; Terapkan</button>
       <button onclick="preloadModel()">Muat Model</button>
     </div>
@@ -551,6 +567,8 @@ async function saveSettings() {
     cpu_threads: Number(document.getElementById('setThreads').value || 2),
     max_tokens: Number(document.getElementById('setMaxOut').value || 512),
     temperature: Number(document.getElementById('setTemp').value || 0.7),
+    vision_enabled: document.getElementById('setVision').value === '1',
+    tools_enabled: document.getElementById('setTools').value === '1',
   };
   await api('/api/settings', { method: 'POST', body: JSON.stringify(payload) });
   document.getElementById('modelMsg').textContent = 'Pengaturan diterapkan.';
