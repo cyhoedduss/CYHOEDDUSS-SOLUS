@@ -69,18 +69,18 @@ class ChatService:
         persona = self.config.load_persona()
         recalled = self.store.search_memories(user_text, limit=4)
 
-        system_prompt = persona
+        prompt = user_text
         if recalled:
             lines = "\n".join(f"- {m['content']}" for m in recalled)
-            system_prompt = f"{persona}\n\nMemori relevan pengguna:\n{lines}"
+            prompt = f"Memori relevan pengguna:\n{lines}\n\nPesan pengguna:\n{user_text}"
 
         recent = self.store.list_messages(session_id, limit=max_history)
 
-        messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+        messages: list[dict[str, str]] = [{"role": "system", "content": persona}]
         for row in recent:
             if row["role"] in ("user", "assistant") and row["content"]:
                 messages.append({"role": row["role"], "content": row["content"]})
-        messages.append({"role": "user", "content": user_text})
+        messages.append({"role": "user", "content": prompt})
         return messages, recalled
 
     def stream_turn(

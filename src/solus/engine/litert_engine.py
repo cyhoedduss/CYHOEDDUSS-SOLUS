@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import functools
+import gc
 import importlib
+import os
 import threading
 import time
 from pathlib import Path
@@ -87,6 +89,13 @@ class LiteRTEngine(BaseEngine):
         self._active_conv: Any = None
         self._active_conv_sig: tuple[Any, ...] | None = None
         self._inflight_conv: Any = None
+        self._busy = 0
+        self._idle_timer: threading.Timer | None = None
+        try:
+            minutes = float(os.environ.get("SOLUS_IDLE_UNLOAD_MIN", "10"))
+        except ValueError:
+            minutes = 10.0
+        self._idle_seconds = max(0.0, minutes * 60)
         self._active_conv_chars: int = 0
 
     def _import_sdk(self) -> Any:
@@ -219,6 +228,7 @@ class LiteRTEngine(BaseEngine):
                 self._engine = None
                 print(f"[SOLUS] Gagal memuat model: {exc}", flush=True)
                 raise
+            self._arm_idle_timer()
             emit_tool_event("model_load", "Model siap", "done")
             print(
                 f"[SOLUS] Model siap dalam {time.perf_counter() - t0:.1f}s.",
@@ -276,6 +286,30 @@ class LiteRTEngine(BaseEngine):
 
         return wrapper
 
+    def _cancel_idle_timer(self) -> None:
+        with self._lock:
+            if self._idle_timer is not None:
+                self._idle_timer.cancel()
+                self._idle_timer = None
+
+    def _arm_idle_timer(self) -> None:
+        with self._lock:
+            self._cancel_idle_timer()
+            if self._engine is None or self._busy or not self._idle_seconds:
+                return
+            timer = threading.Timer(self._idle_seconds, lambda: self._idle_unload(timer))
+            timer.daemon = True
+            self._idle_timer = timer
+            timer.start()
+
+    def _idle_unload(self, timer: threading.Timer) -> None:
+        with self._lock:
+            if timer is not self._idle_timer or self._busy:
+                return
+            print("[SOLUS] Model menganggur — dilepas dari RAM.", flush=True)
+            self.unload()
+        gc.collect()
+
     def reset_conversation(self) -> None:
         with self._lock:
             self._active_conv = None
@@ -298,6 +332,7 @@ class LiteRTEngine(BaseEngine):
 
     def unload(self) -> None:
         with self._lock:
+            self._cancel_idle_timer()
             self._active_conv = None
             self._active_conv_sig = None
             self._active_conv_chars = 0
@@ -324,6 +359,35 @@ class LiteRTEngine(BaseEngine):
         return self._models_cache
 
     def stream_chat(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        max_tokens: int = 512,
+        temperature: float = 0.7,
+        tools: list[Callable[..., Any]] | None = None,
+        images: list[str] | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+        session_id: str | None = None,
+    ) -> Iterator[str]:
+        with self._lock:
+            self._busy += 1
+            self._cancel_idle_timer()
+        try:
+            yield from self._stream_chat(
+                messages,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                tools=tools,
+                images=images,
+                cancel_check=cancel_check,
+                session_id=session_id,
+            )
+        finally:
+            with self._lock:
+                self._busy -= 1
+                self._arm_idle_timer()
+
+    def _stream_chat(
         self,
         messages: list[dict[str, str]],
         *,

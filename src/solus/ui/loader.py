@@ -17,7 +17,7 @@ DIM_RGB = (42, 32, 14)
 GOLD_RGB = (255, 215, 0)
 BRIGHT_RGB = (255, 242, 185)
 SIGMA2 = 4.2
-FRAME_INTERVAL = 0.016
+FRAME_INTERVAL = 0.066
 
 
 def _lerp(a: int, b: int, t: float) -> int:
@@ -67,7 +67,7 @@ def play_star_wave_loader(
     duration: float | None = None,
     stream: TextIO | None = None,
 ) -> None:
-    """Play the centered 60 FPS Pure-Star RGB Wave loader (safe on non-TTY)."""
+    """Play the centered 15 FPS Pure-Star RGB Wave loader (safe on non-TTY)."""
     out = stream or sys.stdout
     is_tty = bool(getattr(out, "isatty", lambda: False)())
     if not is_tty:

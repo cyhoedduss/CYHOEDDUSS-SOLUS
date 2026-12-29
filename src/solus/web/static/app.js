@@ -824,7 +824,7 @@ async function sendOrStop() {
 
   const renderThinking = () => {
     const secs = Math.floor((performance.now() - started) / 1000);
-    assistantBody.innerHTML = `<span class="thinking-status"><span class="thinking-diamond">◆</span>${esc(labelBase)} (${secs}s)</span>`;
+    assistantBody.innerHTML = `<span class="thinking-status"><span class="thinking-diamond">${'◇◈◆◈'[secs % 4]}</span>${esc(labelBase.replace(/\.+$/, ''))}${'.'.repeat(secs % 3 + 1)} (${secs}s)</span>`;
   };
   const stopThinking = () => {
     if (statusTimer) {

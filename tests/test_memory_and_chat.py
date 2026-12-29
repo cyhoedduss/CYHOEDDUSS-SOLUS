@@ -63,7 +63,7 @@ class TestMemoryAndChat(unittest.TestCase):
             recalled, stream = svc.stream_turn(sess["id"], "apa minum kesukaan kopi?")
             self.assertEqual("".join(stream), "Jawaban mock.")
             self.assertEqual(len(recalled), 1)
-            self.assertIn("suka kopi hitam", eng.last_messages[0]["content"])
+            self.assertIn("suka kopi hitam", eng.last_messages[-1]["content"])
             store.close()
 
 
