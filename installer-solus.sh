@@ -60,7 +60,31 @@ else
   fi
 fi
 
+VIEW_URL="https://github.com/cyhoedduss/mnemos-view/releases/download/v0.3/mnemos-view.apk"
+VIEW_SHA256="f71def083616343a5c0df8c397962675bfc0aa15d5adce50a4fd37d410889956"
+VIEW_STATUS="tidak dipasang (memakai browser)"
+if command -v pkg >/dev/null 2>&1; then
+  INSTALL_VIEW="${SOLUS_INSTALL_VIEW:-${CYHOEDDUSS_INSTALL_VIEW:-}}"
+  if [ -z "$INSTALL_VIEW" ] && [ -t 0 ]; then
+    read -r -p "Pasang aplikasi MNEMOS View untuk Web UI (Android 10+)? [y/N]: " ANS || ANS=""
+    case "${ANS,,}" in y|ya|yes) INSTALL_VIEW="1" ;; esac
+  fi
+  if [ "$INSTALL_VIEW" = "1" ]; then
+    VIEW_DIR="$HOME/storage/downloads"
+    [ -d "$VIEW_DIR" ] || VIEW_DIR="$HOME"
+    VIEW_APK="$VIEW_DIR/mnemos-view.apk"
+    if curl -fsSL --retry 3 -o "$VIEW_APK" "$VIEW_URL"       && echo "$VIEW_SHA256  $VIEW_APK" | sha256sum -c - >/dev/null 2>&1; then
+      VIEW_STATUS="APK diunduh ke $VIEW_APK (ketuk Instal untuk memasang)"
+      termux-open "$VIEW_APK" || echo "  -> Buka APK secara manual: $VIEW_APK"
+    else
+      rm -f "$VIEW_APK"
+      VIEW_STATUS="gagal (unduhan atau SHA-256 tidak cocok)"
+    fi
+  fi
+fi
+
 echo ""
 echo "✦ Instalasi selesai!"
+echo "  Web UI  : MNEMOS View - $VIEW_STATUS"
 echo "  Jalankan SOLUS dengan perintah: solus"
 echo "  Shortcut mode: solus --web | solus --curses | solus --plain"

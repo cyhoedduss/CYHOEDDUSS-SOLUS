@@ -13,9 +13,8 @@ from solus import __version__
 from solus.config import SolusConfig
 from solus.web.server import SolusApp, create_server
 
-_DEFAULT_KIOSK_PACKAGES = (
-    "uk.nktnet.webviewkiosk",     # F-Droid / GitHub / IzzyOnDroid / Obtainium
-    "com.nktnet.webview_kiosk",   # Google Play / Aurora Store fallback
+_DEFAULT_VIEW_PACKAGES = (
+    "com.cyhoedduss.view",        # MNEMOS View (APK khusus, tanpa address bar)
 )
 _AM_ERROR_MARKERS = (
     "error:",
@@ -65,7 +64,7 @@ def _open_browser_async(url: str) -> None:
         am_bin = shutil.which("am")
         if am_bin:
             env_pkg = os.environ.get("SOLUS_BROWSER_PACKAGE", "").strip()
-            candidates = (env_pkg,) if env_pkg else _DEFAULT_KIOSK_PACKAGES
+            candidates = (env_pkg,) if env_pkg else _DEFAULT_VIEW_PACKAGES
             for pkg in candidates:
                 if pkg and _try_open_android_package(url, pkg, subprocess):
                     return
