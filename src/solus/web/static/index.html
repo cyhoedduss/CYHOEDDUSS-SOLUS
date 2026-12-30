@@ -26,6 +26,7 @@
       <span class="pill" id="enginePill">litert · gpu</span>
       <span class="pill" id="modelPill">model: -</span>
       <span class="pill" id="tpsPill">0 tok/s</span>
+      <button class="pill voice-pill" id="voiceModeBtn" style="display:none;" onclick="toggleVoiceMode()" title="Mode Voice otomatis (kirim + baca balasan)">🔇 OFF</button>
     </div>
   </header>
 
@@ -50,6 +51,7 @@
       <div class="composer">
         <input id="filePicker" type="file" accept=".jpg,.jpeg,.png,.webp,.txt,.md,.json,.csv,.py,.js,.html,.css,.log" style="display:none;" onchange="onFilePicked(event)" />
         <button id="attachBtn" class="icon-btn" onclick="document.getElementById('filePicker').click()" title="Lampirkan file/gambar" aria-label="Lampiran">📎</button>
+        <button id="micBtn" class="icon-btn" style="display:none;" onclick="startVoiceInput()" title="Input suara" aria-label="Suara">🎤</button>
         <textarea id="input" rows="1" placeholder="Tulis pesan ke SOLUS..." onkeydown="onKey(event)"></textarea>
         <button id="sendBtn" class="primary" onclick="sendOrStop()">Kirim</button>
       </div>

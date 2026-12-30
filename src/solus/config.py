@@ -38,6 +38,11 @@ class RuntimeSettings:
     temperature: float = 0.7
     vision_enabled: bool = False
     tools_enabled: bool = False
+    voice_mode: bool = False
+    voice_lang: str = "id-ID"
+    voice_name: str = ""
+    voice_rate: float = 1.5
+    voice_pitch: float = 1.0
     openai_base_url: str = ""
     openai_api_key: str = ""
     openai_model: str = ""
@@ -61,6 +66,17 @@ class RuntimeSettings:
 
         vision_enabled = _as_bool(self.vision_enabled)
         tools_enabled = _as_bool(self.tools_enabled)
+        voice_mode = _as_bool(self.voice_mode)
+        voice_lang = str(self.voice_lang or "id-ID").strip() or "id-ID"
+        voice_name = str(self.voice_name or "").strip()
+        try:
+            voice_rate = max(0.7, min(1.5, float(self.voice_rate if self.voice_rate is not None else 1.0)))
+        except (TypeError, ValueError):
+            voice_rate = 1.0
+        try:
+            voice_pitch = max(0.8, min(1.2, float(self.voice_pitch if self.voice_pitch is not None else 1.0)))
+        except (TypeError, ValueError):
+            voice_pitch = 1.0
         return RuntimeSettings(
             engine=engine,
             model_path=str(self.model_path or "").strip(),
@@ -72,6 +88,11 @@ class RuntimeSettings:
             temperature=temperature,
             vision_enabled=vision_enabled,
             tools_enabled=tools_enabled,
+            voice_mode=voice_mode,
+            voice_lang=voice_lang,
+            voice_name=voice_name,
+            voice_rate=voice_rate,
+            voice_pitch=voice_pitch,
             openai_base_url=str(self.openai_base_url or "").strip().rstrip("/"),
             openai_api_key=str(self.openai_api_key or "").strip(),
             openai_model=str(self.openai_model or "").strip(),

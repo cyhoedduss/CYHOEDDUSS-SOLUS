@@ -117,8 +117,8 @@ header {
   gap: 6px;
   font-size: 11.5px;
   color: var(--muted);
-  overflow-x: auto;
-  scrollbar-width: none;
+  flex-wrap: wrap;
+  overflow-x: visible;
   white-space: nowrap;
 }
 
@@ -420,6 +420,7 @@ input:focus, select:focus, .side-textarea:focus {
 .msg-actions {
   display: flex;
   justify-content: flex-end;
+  gap: 6px;
   margin-top: 6px;
 }
 
@@ -742,3 +743,27 @@ ul { margin: 4px 0 4px 18px; padding: 0; }
   50%, 100% { opacity: 0.15; }
 }
 
+
+.icon-btn.listening {
+  border-color: var(--gold);
+  color: var(--gold-bright);
+  box-shadow: 0 0 0 2px rgba(212, 163, 89, 0.25);
+}
+
+.voice-section input[type="range"] {
+  width: 100%;
+  accent-color: var(--gold);
+}
+
+.voice-pill {
+  cursor: pointer;
+  font: inherit;
+  color: var(--muted);
+  background: transparent;
+}
+
+.voice-pill.active {
+  color: var(--gold-bright);
+  border-color: var(--gold);
+  background: rgba(212, 163, 89, 0.14);
+}

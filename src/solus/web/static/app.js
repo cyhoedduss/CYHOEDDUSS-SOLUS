@@ -87,7 +87,13 @@ function formatInlineMd(s) {
 
 function renderMd(raw) {
   const codeBlocks = [];
-  let src = String(raw || '').replace(/\r\n/g, '\n');
+  let src = String(raw || '').replace(/\r\n/g, '\n')
+    .replace(/\$\\rightarrow\$/g, '→')
+    .replace(/\$\\leftarrow\$/g, '←')
+    .replace(/\$\\leftrightarrow\$/g, '↔')
+    .replace(/\$\\Rightarrow\$/g, '⇒')
+    .replace(/\$\\times\$/g, '×')
+    .replace(/\$\\approx\$/g, '≈');
   src = src.replace(/```([\s\S]*?)```/g, (_, code) => {
     const idx = codeBlocks.length;
     codeBlocks.push(`<pre><code>${esc(code.trim())}</code></pre>`);
@@ -424,6 +430,8 @@ function appendMessage(role, content, extraBadge = '', opts = {}) {
       btn.textContent = 'Tersalin';
       setTimeout(() => { btn.textContent = 'Salin'; }, 1200);
     };
+    const ttsBtn = createTtsBtn(() => outTextOrBody(body, content));
+    if (ttsBtn) actions.appendChild(ttsBtn);
     actions.appendChild(btn);
     div.appendChild(actions);
   }
@@ -469,6 +477,8 @@ function createMsgEl(role, content, extraBadge = '') {
       btn.textContent = 'Tersalin';
       setTimeout(() => { btn.textContent = 'Salin'; }, 1200);
     };
+    const ttsBtn = createTtsBtn(() => outTextOrBody(body, content));
+    if (ttsBtn) actions.appendChild(ttsBtn);
     actions.appendChild(btn);
     div.appendChild(actions);
   }
@@ -749,7 +759,9 @@ async function renderModelsTab(body) {
     </div>
     <div id="modelMsg" class="status-msg"></div>
     <div class="hint">Direktori pindai: <code>/sdcard/Download/cyhoedduss-solus</code></div>
+    ${renderVoiceSettingsHtml()}
   `;
+  populateVoiceOptions();
 }
 
 async function saveSettings() {
@@ -843,6 +855,7 @@ async function sendOrStop() {
   pendingAttachments = [];
   renderAttachStrip();
 
+  resetTtsStream();
   const btn = document.getElementById('sendBtn');
   btn.textContent = 'Stop';
   activeAbort = new AbortController();
@@ -1024,6 +1037,7 @@ async function sendOrStop() {
 
         } else if (ev.type === 'delta') {
           outText += ev.text || '';
+          if (getVoicePrefs().voiceMode && ev.text) feedTtsStream(ev.text);
           tokenCount += Math.max(1, (ev.text || '').split(/\s+/).filter(Boolean).length);
           if (pinAnimDone) {
             stopThinking();
@@ -1056,6 +1070,7 @@ async function sendOrStop() {
             updateTurnBottomSpace();
           }
           if (ev.tok_per_s) tpsPill.textContent = `${Number(ev.tok_per_s).toFixed(1)} tok/s`;
+          if (getVoicePrefs().voiceMode) flushTtsStream(outText);
           if (ev.badge) {
             const note = document.createElement('div');
             note.className = 'tool-note';
@@ -1283,3 +1298,451 @@ async function onFilePicked(e) {
   reader.readAsDataURL(file);
 }
 
+
+
+// === MnemosVoice (STT RecognizerIntent + Android TTS + Web Speech fallback) ===
+const VOICE_PREFS_KEY = 'solus_voice_prefs';
+let activeTtsBtn = null;
+let webRecognition = null;
+
+function hasNativeVoice() {
+  return typeof window.MnemosVoice !== 'undefined'
+    && window.MnemosVoice !== null
+    && typeof window.MnemosVoice.listen === 'function';
+}
+
+function hasNativeTts() {
+  return hasNativeVoice() && typeof window.MnemosVoice.speak === 'function';
+}
+
+function hasWebSpeech() {
+  return 'SpeechRecognition' in window || 'webkitSpeechRecognition' in window;
+}
+
+function canTts() {
+  return hasNativeTts() || ('speechSynthesis' in window);
+}
+
+function getVoicePrefs() {
+  const def = { lang: 'id-ID', rate: 1.5, pitch: 1.0, voice: '', voiceMode: false };
+  try {
+    const raw = JSON.parse(localStorage.getItem(VOICE_PREFS_KEY) || '{}');
+    return {
+      lang: typeof raw.lang === 'string' && raw.lang.trim() ? raw.lang.trim() : def.lang,
+      rate: 1.5,
+      pitch: Number.isFinite(Number(raw.pitch)) ? Math.min(1.2, Math.max(0.8, Number(raw.pitch))) : def.pitch,
+      voice: typeof raw.voice === 'string' ? raw.voice : def.voice,
+      voiceMode: Boolean(raw.voiceMode !== undefined ? raw.voiceMode : raw.autoSpeak),
+    };
+  } catch {
+    return def;
+  }
+}
+
+let _voiceSaveTimer = null;
+function saveVoicePrefs(patch, syncServer = true) {
+  const next = { ...getVoicePrefs(), ...patch };
+  try { localStorage.setItem(VOICE_PREFS_KEY, JSON.stringify(next)); } catch {}
+  if (hasNativeTts() && typeof window.MnemosVoice.setVoice === 'function') {
+    try { window.MnemosVoice.setVoice(next.voice || ''); } catch {}
+  }
+  syncVoiceModeUi(next.voiceMode);
+  if (syncServer) {
+    clearTimeout(_voiceSaveTimer);
+    _voiceSaveTimer = setTimeout(() => {
+      api('/api/settings', {
+        method: 'POST',
+        body: JSON.stringify({
+          voice_mode: Boolean(next.voiceMode),
+          voice_lang: next.lang,
+          voice_name: next.voice,
+          voice_rate: next.rate,
+          voice_pitch: next.pitch,
+        }),
+      }).catch(() => {});
+    }, 220);
+  }
+  return next;
+}
+
+async function loadVoicePrefsFromServer() {
+  try {
+    const data = await api('/api/settings');
+    const st = data && data.settings;
+    if (!st) return;
+    if (st.voice_mode !== undefined || st.voice_rate !== undefined || st.voice_name !== undefined) {
+      saveVoicePrefs({
+        voiceMode: Boolean(st.voice_mode),
+        lang: st.voice_lang || 'id-ID',
+        voice: st.voice_name || '',
+        rate: 1.5,
+        pitch: st.voice_pitch ?? 1.0,
+      }, false);
+      populateVoiceOptions();
+    }
+  } catch {}
+}
+
+let ttsStreamBuf = '';
+let ttsStreamStarted = false;
+let ttsStreamUsed = false;
+
+function resetTtsStream() {
+  ttsStreamBuf = '';
+  ttsStreamStarted = false;
+  ttsStreamUsed = false;
+  stopSpeech();
+}
+
+function enqueueSentence(rawChunk) {
+  const clean = stripForSpeech(rawChunk);
+  if (!clean) return;
+  const prefs = getVoicePrefs();
+  if (hasNativeTts()) {
+    try {
+      if (!ttsStreamStarted || typeof window.MnemosVoice.enqueueSpeak !== 'function') {
+        window.MnemosVoice.speak(clean, prefs.lang, prefs.rate, prefs.pitch);
+        ttsStreamStarted = true;
+      } else {
+        window.MnemosVoice.enqueueSpeak(clean, prefs.lang, prefs.rate, prefs.pitch);
+      }
+      ttsStreamUsed = true;
+    } catch {}
+    return;
+  }
+  if ('speechSynthesis' in window) {
+    const u = new SpeechSynthesisUtterance(clean);
+    u.lang = prefs.lang;
+    u.rate = prefs.rate;
+    u.pitch = prefs.pitch;
+    if (!ttsStreamStarted) {
+      try { window.speechSynthesis.cancel(); } catch {}
+      ttsStreamStarted = true;
+    }
+    window.speechSynthesis.speak(u);
+    ttsStreamUsed = true;
+  }
+}
+
+const _TTS_ABBREV_RE = /(?:\b(?:mis|dll|dst|dsb|dr|drs|ir|hj|prof|no|rp|hlm|tgl|s\.d)|\b\d{1,3})\.$/i;
+
+function findSmoothCut(buf, minLen) {
+  const re = /(\n{2,}|[.!?]+\s+)/g;
+  let m;
+  while ((m = re.exec(buf)) !== null) {
+    const end = m.index + m[0].length;
+    if (end < minLen) continue;
+    const before = buf.slice(0, m.index + (m[0].trim() ? 1 : 0)).trim();
+    if (_TTS_ABBREV_RE.test(before)) continue;
+    return end;
+  }
+  return -1;
+}
+
+function feedTtsStream(delta) {
+  ttsStreamBuf += delta;
+  while (true) {
+    const minLen = ttsStreamStarted ? 110 : 32;
+    const cut = findSmoothCut(ttsStreamBuf, minLen);
+    if (cut > 0) {
+      const chunk = ttsStreamBuf.slice(0, cut);
+      ttsStreamBuf = ttsStreamBuf.slice(cut);
+      enqueueSentence(chunk);
+      continue;
+    }
+    if (ttsStreamBuf.length > 240) {
+      const commaIdx = ttsStreamBuf.lastIndexOf(', ', 200);
+      const hardCut = commaIdx > 80 ? commaIdx + 2 : ttsStreamBuf.lastIndexOf(' ', 200);
+      if (hardCut > 40) {
+        const chunk = ttsStreamBuf.slice(0, hardCut);
+        ttsStreamBuf = ttsStreamBuf.slice(hardCut);
+        enqueueSentence(chunk);
+        continue;
+      }
+    }
+    break;
+  }
+}
+
+function flushTtsStream(fullText) {
+  if (ttsStreamBuf.trim()) {
+    enqueueSentence(ttsStreamBuf);
+    ttsStreamBuf = '';
+  } else if (!ttsStreamUsed && fullText) {
+    enqueueSentence(fullText);
+  }
+}
+
+function outTextOrBody(body, fallback) {
+  return (body && (body.innerText || body.textContent)) || fallback || '';
+}
+
+function stripForSpeech(raw) {
+  return String(raw || '')
+    .replace(/```[\s\S]*?```/g, ' blok kode dilewati. ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/!\[[^\]]*\]\([^)]+\)/g, '')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/https?:\/\/\S+/g, '')
+    .replace(/\$\s*\\(?:rightarrow|Rightarrow)\s*\$/g, ' lalu ')
+    .replace(/\$\s*\\leftarrow\s*\$/g, ' dari ')
+    .replace(/\$\s*\\leftrightarrow\s*\$/g, ' bolak balik ')
+    .replace(/\$\s*\\times\s*\$/g, ' kali ')
+    .replace(/\$\s*\\approx\s*\$/g, ' sekitar ')
+    .replace(/[→⇒]/g, ' lalu ')
+    .replace(/[←]/g, ' dari ')
+    .replace(/^#{1,6}\s+/gm, '')
+    // Ubah bullet list & angka urutan ("1. ") jadi koma agar TTS tidak berhenti seperti akhir kalimat
+    .replace(/^\s*[-*•·+]\s+/gm, ', ')
+    .replace(/^\s*(\d{1,2})[.)]\s+/gm, '$1, ')
+    .replace(/(\n|\s)(\d{1,2})\.\s+/g, '$1$2, ')
+    // Haluskan tanda baca/simbol yang bikin jeda panjang
+    .replace(/:\s+/g, ', ')
+    .replace(/[—–|]/g, ', ')
+    .replace(/[•·]/g, ', ')
+    .replace(/[()\[\]{}]/g, ', ')
+    .replace(/[*_~>"“”'‘’]+/g, ' ')
+    .replace(/\s*,\s*/g, ', ')
+    .replace(/(?:,\s*){2,}/g, ', ')
+    .replace(/\.\s*,/g, '.')
+    .replace(/,\s*\./g, '.')
+    .replace(/^\s*,\s*/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function setTtsBtnIdle(btn) {
+  if (!btn) return;
+  btn.textContent = '🔊';
+  btn.title = 'Bacakan jawaban';
+}
+
+function stopSpeech() {
+  if (hasNativeTts() && typeof window.MnemosVoice.stopSpeak === 'function') {
+    try { window.MnemosVoice.stopSpeak(); } catch {}
+  }
+  if ('speechSynthesis' in window) {
+    try { window.speechSynthesis.cancel(); } catch {}
+  }
+  setTtsBtnIdle(activeTtsBtn);
+  activeTtsBtn = null;
+}
+
+function speakText(raw, btn) {
+  const text = stripForSpeech(raw);
+  if (!text) return;
+  if (btn && activeTtsBtn === btn) {
+    stopSpeech();
+    return;
+  }
+  stopSpeech();
+  const prefs = getVoicePrefs();
+  if (btn) {
+    activeTtsBtn = btn;
+    btn.textContent = '⏹';
+    btn.title = 'Hentikan suara';
+  }
+  if (hasNativeTts()) {
+    try {
+      if (prefs.voice && typeof window.MnemosVoice.setVoice === 'function') {
+        window.MnemosVoice.setVoice(prefs.voice);
+      }
+      window.MnemosVoice.speak(text, prefs.lang, prefs.rate, prefs.pitch);
+    } catch {}
+    return;
+  }
+  if ('speechSynthesis' in window) {
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = prefs.lang;
+    u.rate = prefs.rate;
+    u.pitch = prefs.pitch;
+    u.onend = () => { if (activeTtsBtn === btn) { setTtsBtnIdle(btn); activeTtsBtn = null; } };
+    u.onerror = () => { if (activeTtsBtn === btn) { setTtsBtnIdle(btn); activeTtsBtn = null; } };
+    window.speechSynthesis.speak(u);
+  }
+}
+
+function createTtsBtn(getText) {
+  if (!canTts()) return null;
+  const b = document.createElement('button');
+  b.className = 'copy-btn tts-btn';
+  b.textContent = '🔊';
+  b.title = 'Bacakan jawaban';
+  b.setAttribute('aria-label', 'Bacakan jawaban');
+  b.onclick = () => speakText(getText(), b);
+  return b;
+}
+
+function syncVoiceModeUi(on) {
+  const pill = document.getElementById('voiceModeBtn');
+  if (pill) {
+    pill.textContent = on ? '🔊 ON' : '🔇 OFF';
+    pill.classList.toggle('active', Boolean(on));
+  }
+  const sel = document.getElementById('voiceModeSel');
+  if (sel) sel.value = on ? '1' : '0';
+}
+
+function toggleVoiceMode() {
+  const cur = getVoicePrefs().voiceMode;
+  saveVoicePrefs({ voiceMode: !cur });
+  if (cur) stopSpeech();
+}
+
+function insertTranscript(text, fromVoice = true) {
+  const t = String(text || '').trim();
+  if (!t) return;
+  const input = document.getElementById('input');
+  if (!input) return;
+  const cur = input.value.trim();
+  input.value = cur ? `${cur} ${t}` : t;
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  input.focus();
+  if (fromVoice && getVoicePrefs().voiceMode && !activeAbort) {
+    setTimeout(() => {
+      if (!activeAbort && input.value.trim()) sendOrStop();
+    }, 80);
+  }
+}
+
+function setMicListening(on) {
+  const mic = document.getElementById('micBtn');
+  if (mic) mic.classList.toggle('listening', Boolean(on));
+}
+
+function startVoiceInput() {
+  const prefs = getVoicePrefs();
+  if (hasNativeVoice()) {
+    try {
+      window.MnemosVoice.listen(prefs.lang);
+    } catch {
+      const bar = document.getElementById('compassBar');
+      if (bar) bar.textContent = 'Gagal membuka dialog suara.';
+    }
+    return;
+  }
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) return;
+  if (webRecognition) {
+    try { webRecognition.stop(); } catch {}
+    webRecognition = null;
+    setMicListening(false);
+    return;
+  }
+  const rec = new SR();
+  rec.lang = prefs.lang;
+  rec.interimResults = false;
+  rec.maxAlternatives = 1;
+  webRecognition = rec;
+  setMicListening(true);
+  rec.onresult = (e) => {
+    const spoken = e.results && e.results[0] && e.results[0][0] ? e.results[0][0].transcript : '';
+    insertTranscript(spoken);
+  };
+  rec.onerror = () => {
+    setMicListening(false);
+    webRecognition = null;
+  };
+  rec.onend = () => {
+    setMicListening(false);
+    webRecognition = null;
+  };
+  rec.start();
+}
+
+function renderVoiceSettingsHtml() {
+  if (!canTts() && !hasNativeVoice() && !hasWebSpeech()) return '';
+  const p = getVoicePrefs();
+  return `
+    <div class="voice-section" style="margin-top:14px; padding-top:12px; border-top:1px solid var(--border);">
+      <div class="section-label">Pengaturan Suara</div>
+      <div class="field">
+        <label>Karakter suara (${esc(p.lang)})</label>
+        <select id="voiceNameSel" onchange="saveVoicePrefs({ voice: this.value })">
+          <option value="">Default sistem</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Nada: <span id="voicePitchVal">${p.pitch.toFixed(2)}</span></label>
+        <input id="voicePitch" type="range" min="0.8" max="1.2" step="0.05" value="${p.pitch}"
+          oninput="document.getElementById('voicePitchVal').textContent = Number(this.value).toFixed(2); saveVoicePrefs({ pitch: Number(this.value) })" />
+      </div>
+      <div class="field">
+        <label>Mode Voice otomatis (kirim suara + baca jawaban)</label>
+        <select id="voiceModeSel" onchange="saveVoicePrefs({ voiceMode: this.value === '1' })">
+          <option value="0" ${!p.voiceMode ? 'selected' : ''}>OFF (periksa teks &amp; tombol 🔊 manual)</option>
+          <option value="1" ${p.voiceMode ? 'selected' : ''}>ON (langsung kirim &amp; otomatis bicara)</option>
+        </select>
+      </div>
+      <div class="row-inline">
+        <button onclick="speakText('Halo Partner, suara SOLUS siap digunakan.', null)">Uji Suara</button>
+        <button onclick="stopSpeech()">Stop</button>
+      </div>
+    </div>
+  `;
+}
+
+function populateVoiceOptions() {
+  const sel = document.getElementById('voiceNameSel');
+  if (!sel) return;
+  const prefs = getVoicePrefs();
+  let items = [];
+  if (hasNativeTts() && typeof window.MnemosVoice.listVoices === 'function') {
+    try {
+      items = JSON.parse(window.MnemosVoice.listVoices(prefs.lang) || '[]');
+    } catch { items = []; }
+  } else if ('speechSynthesis' in window) {
+    try {
+      const prefix = prefs.lang.toLowerCase().split('-')[0];
+      items = (window.speechSynthesis.getVoices() || [])
+        .filter(v => String(v.lang || '').toLowerCase().startsWith(prefix))
+        .map(v => ({ name: v.name, locale: v.lang, network: false }));
+    } catch { items = []; }
+  }
+  sel.innerHTML = '<option value="">Default sistem</option>';
+  items.forEach(v => {
+    const opt = document.createElement('option');
+    opt.value = v.name || '';
+    opt.textContent = `${v.name || 'Suara'} (${v.locale || ''}${v.network ? ', online' : ''})`;
+    if (opt.value === prefs.voice) opt.selected = true;
+    sel.appendChild(opt);
+  });
+}
+
+function initVoice() {
+  const mic = document.getElementById('micBtn');
+  if (mic) {
+    let show = false;
+    if (hasNativeVoice()) {
+      try { show = Boolean(window.MnemosVoice.available()); } catch { show = true; }
+    } else if (hasWebSpeech()) {
+      show = true;
+    }
+    mic.style.display = show ? '' : 'none';
+  }
+  const pill = document.getElementById('voiceModeBtn');
+  if (pill) {
+    pill.style.display = (canTts() || hasNativeVoice() || hasWebSpeech()) ? '' : 'none';
+    syncVoiceModeUi(getVoicePrefs().voiceMode);
+  }
+  if (hasNativeTts()) {
+    const prefs = getVoicePrefs();
+    if (prefs.voice && typeof window.MnemosVoice.setVoice === 'function') {
+      try { window.MnemosVoice.setVoice(prefs.voice); } catch {}
+    }
+  }
+  loadVoicePrefsFromServer();
+  window.__mnemosVoiceEvent = (ev) => {
+    if (!ev || !ev.type) return;
+    if (ev.type === 'result' && ev.text) {
+      insertTranscript(ev.text);
+    } else if (ev.type === 'tts_ready') {
+      populateVoiceOptions();
+    } else if (ev.type === 'error' && ev.text) {
+      const bar = document.getElementById('compassBar');
+      if (bar) bar.textContent = ev.text;
+    }
+  };
+}
+
+initVoice();
