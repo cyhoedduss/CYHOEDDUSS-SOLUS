@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import io
 import os
+import select
 import shutil
 import sys
 import threading
@@ -266,6 +268,83 @@ def _settings_menu(app: Any, color: bool) -> None:
             _pause_notice(f"✓ Tool Calling set to {'ON' if nxt else 'OFF'}", color)
 
 
+def _start_bg_preload(app: Any, load_done: threading.Event, load_err: list[str]) -> None:
+    """Preload LiteRT-LM model in background while silencing C++ stderr fd 2."""
+    if app.settings.engine != "litert":
+        load_done.set()
+        return
+    if bool(app.engine.status().extra.get("loaded")):
+        load_done.set()
+        return
+
+    def _worker() -> None:
+        saved_fd2 = None
+        devnull_fd = None
+        try:
+            try:
+                saved_fd2 = os.dup(2)
+                devnull_fd = os.open(os.devnull, os.O_WRONLY)
+                os.dup2(devnull_fd, 2)
+            except Exception:
+                pass
+            try:
+                app.engine.load(quiet=True)
+            except TypeError:
+                app.engine.load()
+        except Exception as exc:
+            load_err.append(str(exc))
+        finally:
+            if saved_fd2 is not None:
+                try:
+                    os.dup2(saved_fd2, 2)
+                    os.close(saved_fd2)
+                except Exception:
+                    pass
+            if devnull_fd is not None:
+                try:
+                    os.close(devnull_fd)
+                except Exception:
+                    pass
+            load_done.set()
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
+def _prompt_with_preload_refresh(color: bool, load_done: threading.Event, was_loading: bool) -> str | None:
+    """Prompt user for menu choice; return None once when background load finishes so menu can refresh."""
+    if not was_loading or not sys.stdin.isatty():
+        return _prompt("", color)
+    p = f"\n  {GOLD_BOLD}❯ {RESET}" if color else "\n  > "
+    sys.stdout.write(p)
+    sys.stdout.flush()
+    while True:
+        try:
+            ready, _, _ = select.select([sys.stdin], [], [], 0.25)
+        except (OSError, ValueError):
+            return _prompt("", color)
+        if ready:
+            try:
+                line = sys.stdin.readline()
+            except (EOFError, KeyboardInterrupt):
+                return "0"
+            return line.strip() if line else "0"
+        if load_done.is_set():
+            return None
+
+
+def _status_label(app: Any, color: bool, load_done: threading.Event, load_err: list[str]) -> str:
+    st = app.engine.status()
+    if st.engine != "litert":
+        return f"{GREEN}● READY{RESET}" if color else "READY"
+    if bool(st.extra.get("loaded")):
+        return f"{GREEN}● READY{RESET}" if color else "READY"
+    if bool(st.extra.get("loading")) or not load_done.is_set():
+        return f"{AMBER}Loading model...{RESET}" if color else "Loading model..."
+    if load_err:
+        return f"{MUTED}STANDBY{RESET}" if color else "STANDBY"
+    return f"{MUTED}STANDBY{RESET}" if color else "STANDBY"
+
+
 def run_launcher(app: Any) -> str:
     """Play opening wave and show minimalist CYHOEDDUSS launcher. Returns 'web'|'curses'|'plain'|'exit'."""
     color = _use_color()
@@ -284,6 +363,10 @@ def run_launcher(app: Any) -> str:
             play_star_wave_loader("Starting SOLUS", stop_event=open_done, stream=real_out)
             t.join(timeout=1.0)
 
+    load_done = threading.Event()
+    load_err: list[str] = []
+    _start_bg_preload(app, load_done, load_err)
+
     while True:
         _clear()
         w = _width()
@@ -301,7 +384,9 @@ def run_launcher(app: Any) -> str:
             print(f"  {GOLD}Model{RESET}   {MUTED}:{RESET} {_short_model(app)}")
             vis_s = f"{GREEN}ON{RESET}" if vision_on else f"{MUTED}OFF{RESET}"
             tl_s = f"{GREEN}ON ({tools_n}){RESET}" if tools_on else f"{MUTED}OFF{RESET}"
-            print(f"  {GOLD}Vision{RESET}  {MUTED}:{RESET} {vis_s}  {MUTED}·{RESET}  {GOLD}Tools{RESET} {MUTED}:{RESET} {tl_s}\n")
+            stat_s = _status_label(app, True, load_done, load_err)
+            print(f"  {GOLD}Vision{RESET}  {MUTED}:{RESET} {vis_s}  {MUTED}·{RESET}  {GOLD}Tools{RESET} {MUTED}:{RESET} {tl_s}")
+            print(f"  {GOLD}Status{RESET}  {MUTED}:{RESET} {stat_s}\n")
             print(_line(color, w))
             print(f"  {GOLD_BOLD}1{RESET}  Web UI     {MUTED}·  Browser chat & upload{RESET}")
             print(f"  {GOLD_BOLD}2{RESET}  Curses UI  {MUTED}·  Full-screen terminal{RESET}")
@@ -314,7 +399,9 @@ def run_launcher(app: Any) -> str:
             print(_line(color, w))
             print(f"  Engine : {st.engine} ({backend_str})")
             print(f"  Model  : {_short_model(app)}")
-            print(f"  Vision : {'ON' if vision_on else 'OFF'}  ·  Tools : {'ON (' + str(tools_n) + ')' if tools_on else 'OFF'}\n")
+            stat_p = _status_label(app, False, load_done, load_err)
+            print(f"  Vision : {'ON' if vision_on else 'OFF'}  ·  Tools : {'ON (' + str(tools_n) + ')' if tools_on else 'OFF'}")
+            print(f"  Status : {stat_p}\n")
             print(_line(color, w))
             print("  1  Web UI     -  Browser chat & upload")
             print("  2  Curses UI  -  Full-screen terminal")
@@ -323,7 +410,11 @@ def run_launcher(app: Any) -> str:
             print("  0  Exit       -  Close SOLUS")
             print(_line(color, w))
 
-        choice = _prompt("", color).lower()
+        was_loading = (app.settings.engine == "litert") and (not load_done.is_set())
+        raw_choice = _prompt_with_preload_refresh(color, load_done, was_loading)
+        if raw_choice is None:
+            continue
+        choice = raw_choice.lower()
         if choice in ("1", "web"):
             return "web"
         if choice in ("2", "curses"):

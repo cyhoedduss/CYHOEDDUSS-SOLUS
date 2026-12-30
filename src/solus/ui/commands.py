@@ -22,6 +22,7 @@ _RESET = "\033[0m"
 COMMAND_SPECS: tuple[tuple[str, str, str, str], ...] = (
     ("Session & Chat", "/new", "/new", "Start a new chat session"),
     ("Session & Chat", "/sessions", "/sessions [num]", "List or switch chat sessions"),
+    ("Session & Chat", "/delete", "/delete <num|all>", "Delete a saved chat session (or all)"),
     ("Session & Chat", "/clear", "/clear", "Clear terminal screen"),
     ("Memory & Persona", "/memory", "/memory", "List saved long-term memories"),
     ("Memory & Persona", "/remember", "/remember <text>", "Save a fact to long-term memory"),
@@ -228,6 +229,50 @@ def handle_slash_command(
             mark = "*" if s["id"] == session_id else " "
             lines.append(f"  {mark} {i}. {s['title']}")
         return CommandResult(handled=True, output="\n".join(lines))
+
+    if cmd in ("/delete", "/del", "/hapus"):
+        sessions = app.store.list_sessions()
+        if not sessions:
+            return CommandResult(handled=True, output="No saved sessions to delete.")
+        if not arg:
+            lines = ["Sessions (use /delete <num> or /delete all):"]
+            for i, s in enumerate(sessions[:15], 1):
+                mark = "*" if s["id"] == session_id else " "
+                lines.append(f"  {mark} {i}. {s['title']}")
+            return CommandResult(handled=True, output="\n".join(lines))
+        if arg.lower() == "all":
+            count = 0
+            for s in sessions:
+                if app.store.delete_session(s["id"]):
+                    count += 1
+            fresh = app.store.create_session("Sesi Baru")
+            reset_fn = getattr(app.engine, "reset_conversation", None)
+            if callable(reset_fn):
+                reset_fn()
+            return CommandResult(
+                handled=True,
+                output=f"Deleted {count} session(s). Started fresh session: {fresh['title']}",
+                new_session_id=fresh["id"],
+            )
+        if not arg.isdigit():
+            return CommandResult(handled=True, output="Usage: /delete <num|all>")
+        idx = int(arg) - 1
+        if not (0 <= idx < len(sessions)):
+            return CommandResult(handled=True, output=f"Invalid session number (1..{len(sessions)}).")
+        target = sessions[idx]
+        app.store.delete_session(target["id"])
+        if target["id"] == session_id:
+            remaining = app.store.list_sessions()
+            nxt = remaining[0] if remaining else app.store.create_session("Sesi Baru")
+            reset_fn = getattr(app.engine, "reset_conversation", None)
+            if callable(reset_fn):
+                reset_fn()
+            return CommandResult(
+                handled=True,
+                output=f"Deleted active session [{arg}]: {target['title']}. Switched to: {nxt['title']}",
+                new_session_id=nxt["id"],
+            )
+        return CommandResult(handled=True, output=f"Deleted session [{arg}]: {target['title']}")
 
     if cmd in ("/memory", "/memori"):
         mems = app.store.list_memories()

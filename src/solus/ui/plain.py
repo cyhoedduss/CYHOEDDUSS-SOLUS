@@ -14,7 +14,7 @@ from typing import Any
 from solus import __version__
 from solus.tools.events import set_file_listener, set_tool_listener
 from solus.ui.commands import SLASH_COMMANDS, complete_slash_commands, handle_slash_command
-from solus.ui.loader import play_star_wave_loader, silence_native_stdio
+from solus.ui.loader import play_model_loading_screen, silence_native_stdio
 
 GOLD = "\033[38;5;220m"
 GOLD_BOLD = "\033[1;38;5;220m"
@@ -447,7 +447,7 @@ def run_plain_ui(app: Any) -> int:
         with silence_native_stdio() as real_out:
             t = threading.Thread(target=_bg_load, daemon=True)
             t.start()
-            play_star_wave_loader("Loading model", stop_event=done, stream=real_out)
+            play_model_loading_screen(app, done, stream=real_out, tip_interval=5.0)
             t.join(timeout=1.0)
         _clear_term()
         if err_box:

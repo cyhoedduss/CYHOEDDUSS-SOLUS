@@ -53,7 +53,7 @@ except (ImportError, AttributeError):
 from solus import __version__
 from solus.tools.events import set_file_listener, set_tool_listener
 from solus.ui.commands import COMMAND_SPECS, handle_slash_command
-from solus.ui.loader import play_star_wave_loader, silence_native_stdio
+from solus.ui.loader import play_model_loading_screen, silence_native_stdio
 
 # CYHOEDDUSS bright gold / bronze / cream / emerald / teal palette
 _RST = "\033[0m"
@@ -1156,7 +1156,7 @@ def run_hermes_ui(app: Any) -> int:
         with silence_native_stdio() as real_out:
             t = threading.Thread(target=_bg_load, daemon=True)
             t.start()
-            play_star_wave_loader("Loading model", stop_event=done, stream=real_out)
+            play_model_loading_screen(app, done, stream=real_out, tip_interval=5.0)
             t.join(timeout=1.0)
         if sys.stdout.isatty():
             sys.stdout.write("\033[3J\033[2J\033[H")

@@ -123,6 +123,7 @@ class LiteRTEngine(BaseEngine):
         self._inflight_conv: Any = None
         self._busy = 0
         self._idle_unloaded = False
+        self._loading = False
         self._idle_timer: threading.Timer | None = None
         try:
             minutes = float(os.environ.get("SOLUS_IDLE_UNLOAD_MIN", "10"))
@@ -172,6 +173,26 @@ class LiteRTEngine(BaseEngine):
         return self._sdk_ok
 
     def status(self) -> EngineStatus:
+        if self._loading:
+            model_path = self._loaded_path or self._resolve_model_path()
+            model_name = Path(model_path).stem if model_path else ""
+            return EngineStatus(
+                online=True,
+                engine=self.engine_name,
+                backend=self.settings.backend,
+                model=model_name,
+                model_path=model_path,
+                detail="memuat model...",
+                extra={
+                    "loaded": False,
+                    "loading": True,
+                    "idle_unloaded": False,
+                    "sdk_available": True,
+                    "cache": self.settings.cache,
+                    "max_num_tokens": self.settings.max_num_tokens,
+                    "cpu_threads": self.settings.cpu_threads,
+                },
+            )
         with self._lock:
             model_path = self._loaded_path or self._resolve_model_path()
             model_name = Path(model_path).stem if model_path else ""
@@ -197,6 +218,7 @@ class LiteRTEngine(BaseEngine):
                 detail=detail,
                 extra={
                     "loaded": loaded,
+                    "loading": False,
                     "idle_unloaded": self._idle_unloaded and not loaded,
                     "sdk_available": sdk_ok,
                     "cache": self.settings.cache,
@@ -205,8 +227,16 @@ class LiteRTEngine(BaseEngine):
                 },
             )
 
-    def load(self) -> EngineStatus:
-        with self._lock:
+    def load(self, *, quiet: bool = False) -> EngineStatus:
+        self._loading = True
+        try:
+            with self._lock:
+                return self._load_locked(quiet=quiet)
+        finally:
+            self._loading = False
+
+    def _load_locked(self, *, quiet: bool = False) -> EngineStatus:
+        if True:
             model_path = self._resolve_model_path()
             if not model_path or not Path(model_path).exists():
                 self._last_error = "File model .litertlm tidak ditemukan. Letakkan di ~/SOLUS/models atau /sdcard/Download."
@@ -238,11 +268,12 @@ class LiteRTEngine(BaseEngine):
 
             t0 = time.perf_counter()
             emit_tool_event("model_load", f"Memuat model ({backend_name.upper()})...", "running")
-            print(
-                f"[SOLUS] Memuat {Path(model_path).name} di backend {backend_name.upper()} "
-                f"(cache={self.settings.cache}, max_ctx={self.settings.max_num_tokens})...",
-                flush=True,
-            )
+            if not quiet:
+                print(
+                    f"[SOLUS] Memuat {Path(model_path).name} di backend {backend_name.upper()} "
+                    f"(cache={self.settings.cache}, max_ctx={self.settings.max_num_tokens})...",
+                    flush=True,
+                )
             try:
                 engine_cls = getattr(sdk, "Engine")
                 self._engine = engine_cls(model_path, **kwargs)
@@ -260,15 +291,17 @@ class LiteRTEngine(BaseEngine):
             except Exception as exc:
                 self._last_error = str(exc)
                 self._engine = None
-                print(f"[SOLUS] Gagal memuat model: {exc}", flush=True)
+                if not quiet:
+                    print(f"[SOLUS] Gagal memuat model: {exc}", flush=True)
                 raise
             self._idle_unloaded = False
             self._arm_idle_timer()
             emit_tool_event("model_load", "Model siap", "done")
-            print(
-                f"[SOLUS] Model siap dalam {time.perf_counter() - t0:.1f}s.",
-                flush=True,
-            )
+            if not quiet:
+                print(
+                    f"[SOLUS] Model siap dalam {time.perf_counter() - t0:.1f}s.",
+                    flush=True,
+                )
             return self.status()
 
     def _conv_char_budget(self, max_tokens: int) -> int:

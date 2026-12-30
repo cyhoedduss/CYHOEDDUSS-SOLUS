@@ -223,6 +223,7 @@ async function api(path, opts = {}) {
   return res.json();
 }
 
+let _loadPollTimer = null;
 async function refreshStatus() {
   try {
     const st = await api('/api/status');
@@ -231,10 +232,19 @@ async function refreshStatus() {
     const eng = document.getElementById('enginePill');
     const mod = document.getElementById('modelPill');
     modelLoaded = !!st.loaded;
-    dot.classList.toggle('on', !!st.online);
-    txt.textContent = !st.online ? 'OFFLINE' : (st.idle_unloaded ? 'MODEL TIDUR' : 'ONLINE');
+    const isLoading = !!st.loading;
+    dot.classList.toggle('on', !!st.online && !isLoading);
+    txt.textContent = !st.online
+      ? 'OFFLINE'
+      : (isLoading ? 'MEMUAT MODEL...' : (st.loaded ? 'READY' : (st.idle_unloaded ? 'MODEL TIDUR' : 'STANDBY')));
     eng.textContent = `${st.engine || 'litert'}${st.backend ? ' · ' + st.backend : ''}`;
-    mod.textContent = `model: ${st.model || '-'}${st.idle_unloaded ? ' (dilepas, menganggur)' : ''}`;
+    mod.textContent = `model: ${st.model || '-'}${isLoading ? ' (loading...)' : (st.idle_unloaded ? ' (dilepas, menganggur)' : '')}`;
+    if (isLoading && !_loadPollTimer) {
+      _loadPollTimer = setTimeout(() => { _loadPollTimer = null; refreshStatus(); }, 1000);
+    } else if (!isLoading && _loadPollTimer) {
+      clearTimeout(_loadPollTimer);
+      _loadPollTimer = null;
+    }
   } catch (_) {
     document.getElementById('srvDot').classList.remove('on');
     document.getElementById('srvText').textContent = 'OFFLINE';
