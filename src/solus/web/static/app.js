@@ -753,6 +753,13 @@ async function renderModelsTab(body) {
         </select>
       </div>
     </div>
+    <div class="field">
+      <label>Mode Thinking (penalaran internal model)</label>
+      <select id="setThinking">
+        <option value="0" ${st.thinking_enabled !== true ? 'selected' : ''}>OFF (cepat, disarankan)</option>
+        <option value="1" ${st.thinking_enabled === true ? 'selected' : ''}>ON (lebih lambat)</option>
+      </select>
+    </div>
     <div class="row-inline">
       <button class="primary" onclick="saveSettings()">Simpan &amp; Terapkan</button>
       <button onclick="preloadModel()">Muat Model</button>
@@ -776,6 +783,7 @@ async function saveSettings() {
     temperature: Number(document.getElementById('setTemp').value || 0.7),
     vision_enabled: document.getElementById('setVision').value === '1',
     tools_enabled: document.getElementById('setTools').value === '1',
+    thinking_enabled: document.getElementById('setThinking').value === '1',
   };
   await api('/api/settings', { method: 'POST', body: JSON.stringify(payload) });
   document.getElementById('modelMsg').textContent = 'Pengaturan diterapkan.';
@@ -912,6 +920,7 @@ async function sendOrStop() {
   };
   let tokenCount = 0;
   let lastTpsAt = 0;
+  let firstDeltaAt = 0;
   let statusTimer = null;
   const msgBox = document.getElementById('messages');
 
@@ -1051,9 +1060,10 @@ async function sendOrStop() {
             scheduleSmooth();
           }
           const now = performance.now();
-          if (now - lastTpsAt >= 250) {
+          if (!firstDeltaAt && ev.text) firstDeltaAt = now;
+          if (firstDeltaAt && now - lastTpsAt >= 250) {
             lastTpsAt = now;
-            const secs = Math.max(0.05, (now - started) / 1000);
+            const secs = Math.max(0.05, (now - firstDeltaAt) / 1000);
             tpsPill.textContent = `${(tokenCount / secs).toFixed(1)} tok/s`;
           }
         } else if (ev.type === 'done') {

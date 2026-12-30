@@ -434,7 +434,8 @@ class LiteRTEngine(BaseEngine):
         system_joined = "\n\n".join(system_parts)
         has_images = bool(valid_images)
         budget = self._conv_char_budget(max_tokens)
-        conv_sig = (session_id, system_joined, bool(tools), has_images) if session_id else None
+        thinking_on = bool(getattr(self.settings, "thinking_enabled", False))
+        conv_sig = (session_id, system_joined, bool(tools), has_images, thinking_on) if session_id else None
         conv = None
         if conv_sig is not None:
             with self._lock:
@@ -469,10 +470,18 @@ class LiteRTEngine(BaseEngine):
                 conv_kwargs["automatic_tool_calling"] = True
             if has_images:
                 conv_kwargs["visual_token_budget"] = 140
+            try:
+                sdk_t = self._import_sdk()
+                tc_cls = getattr(sdk_t, "ThinkingConfig", None)
+                if tc_cls is not None:
+                    conv_kwargs["thinking_config"] = tc_cls(enable_thinking=thinking_on)
+            except Exception:
+                pass
 
             try:
                 conv = engine.create_conversation(**conv_kwargs)
             except TypeError:
+                conv_kwargs.pop("thinking_config", None)
                 conv_kwargs.pop("tools", None)
                 conv_kwargs.pop("automatic_tool_calling", None)
                 try:

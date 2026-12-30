@@ -26,7 +26,7 @@ COMMAND_SPECS: tuple[tuple[str, str, str, str], ...] = (
     ("Memory & Persona", "/memory", "/memory", "List saved long-term memories"),
     ("Memory & Persona", "/remember", "/remember <text>", "Save a fact to long-term memory"),
     ("Memory & Persona", "/persona", "/persona [text]", "View or update system persona"),
-    ("Model & Tools", "/model", "/model", "List available .litertlm models"),
+    ("Model & Tools", "/model", "/model [num|name]", "List or switch .litertlm models"),
     ("Model & Tools", "/backend", "/backend <gpu|cpu>", "Switch backend and reload model"),
     ("Model & Tools", "/file", "/file <path> [ask]", "Attach a text file or image"),
     ("Model & Tools", "/vision", "/vision [on|off]", "Toggle image vision mode"),
@@ -254,16 +254,42 @@ def handle_slash_command(
         models = app.engine.list_models()
         st = app.engine.status()
         loaded = bool(st.extra.get("loaded"))
+        if arg:
+            if not models:
+                return CommandResult(handled=True, output="No .litertlm models found in /sdcard/Download/cyhoedduss-solus/.")
+            chosen = None
+            if arg.isdigit():
+                idx = int(arg) - 1
+                if 0 <= idx < len(models):
+                    chosen = models[idx]
+                else:
+                    return CommandResult(handled=True, output=f"Invalid model number (1..{len(models)}).")
+            else:
+                low = arg.lower()
+                for m in models:
+                    if low == m["name"].lower() or low == m["id"].lower() or low in m["name"].lower():
+                        chosen = m
+                        break
+            if not chosen:
+                return CommandResult(handled=True, output=f"Model not found: {arg}. Type /model to list.")
+            app.apply_settings({"model_path": chosen["path"]})
+            try:
+                nst = app.engine.load()
+                return CommandResult(handled=True, output=f"Switched model to {nst.model} ({nst.backend.upper()}).")
+            except Exception as exc:
+                return CommandResult(handled=True, output=f"Model set to {chosen['name']}, load failed: {exc}")
         lines = [
             f"Active model: {st.model or '-'} ({st.backend or app.settings.backend}, {'loaded' if loaded else 'unloaded'})"
         ]
         if not models:
             lines.append("No .litertlm models found in /sdcard/Download/cyhoedduss-solus/.")
         else:
-            lines.append("Available models:")
-            for m in models:
+            lines.append("Available models (use /model <num|name> to switch):")
+            active_path = str(st.model_path or "")
+            for i, m in enumerate(models, 1):
+                mark = "*" if m["path"] == active_path else " "
                 size_mb = round(int(m.get("size_bytes") or 0) / (1024 * 1024), 1)
-                lines.append(f"  - {m['name']} ({size_mb} MB)")
+                lines.append(f"  {mark} {i}. {m['name']} ({size_mb} MB)")
         return CommandResult(handled=True, output="\n".join(lines))
 
     if cmd == "/backend":

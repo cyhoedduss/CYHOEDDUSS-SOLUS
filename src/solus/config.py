@@ -23,7 +23,7 @@ def default_base_dir() -> Path:
     env_dir = os.environ.get("SOLUS_HOME", "").strip()
     if env_dir:
         return Path(env_dir).expanduser().resolve()
-    return Path.cwd().resolve()
+    return (Path.home() / "SOLUS").resolve()
 
 
 @dataclass
@@ -38,6 +38,7 @@ class RuntimeSettings:
     temperature: float = 0.7
     vision_enabled: bool = False
     tools_enabled: bool = False
+    thinking_enabled: bool = False
     voice_mode: bool = False
     voice_lang: str = "id-ID"
     voice_name: str = ""
@@ -66,6 +67,7 @@ class RuntimeSettings:
 
         vision_enabled = _as_bool(self.vision_enabled)
         tools_enabled = _as_bool(self.tools_enabled)
+        thinking_enabled = _as_bool(self.thinking_enabled)
         voice_mode = _as_bool(self.voice_mode)
         voice_lang = str(self.voice_lang or "id-ID").strip() or "id-ID"
         voice_name = str(self.voice_name or "").strip()
@@ -88,6 +90,7 @@ class RuntimeSettings:
             temperature=temperature,
             vision_enabled=vision_enabled,
             tools_enabled=tools_enabled,
+            thinking_enabled=thinking_enabled,
             voice_mode=voice_mode,
             voice_lang=voice_lang,
             voice_name=voice_name,

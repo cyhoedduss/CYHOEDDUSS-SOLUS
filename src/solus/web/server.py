@@ -454,6 +454,7 @@ def _make_handler(app: SolusApp):
                 return
 
             started = time.perf_counter()
+            first_delta_t = None
             tokens_est = 0
             sse_lock = threading.Lock()
 
@@ -500,9 +501,11 @@ def _make_handler(app: SolusApp):
                 for delta in stream:
                     if cancel_ev.is_set():
                         break
+                    if first_delta_t is None and delta:
+                        first_delta_t = time.perf_counter()
                     tokens_est += max(1, len(delta.split()))
                     _safe_sse({"type": "delta", "text": delta})
-                elapsed = max(0.05, time.perf_counter() - started)
+                elapsed = max(0.05, time.perf_counter() - (first_delta_t if first_delta_t is not None else started))
                 badge = f"{len(recalled)} memori dipakai" if recalled else ""
                 if not cancel_ev.is_set():
                     _safe_sse({"type": "done", "tok_per_s": round(tokens_est / elapsed, 2), "badge": badge})
