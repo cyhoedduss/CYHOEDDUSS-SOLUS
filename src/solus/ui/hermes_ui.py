@@ -73,6 +73,7 @@ _ERROR = "\033[38;5;167m"
 
 _INLINE_MD_RE = re.compile(r"(\*\*[^*]+\*\*|`[^`]+`|\[\d+\])")
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+SPINNER_FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
 
 
 def _lerp_rgb(
@@ -192,10 +193,13 @@ class SolusHermesUI:
         self._stream_buf = ""
         self._stream_header_emitted = False
         self._stream_committed_count = 0
+        self._stream_cache_key: tuple[str, int] | None = None
+        self._stream_cache_lines: list[str] = []
+        self._pending_invalidate = False
 
         self._prompt_style = Style.from_dict(
             {
-                "input-area": "",
+                "input-area": "fg:#ffd700 bold",
                 "input-rule": "fg:#875f00",
                 "prompt": "fg:#ffd700 bold",
                 "prompt-working": "fg:#8a8a8a",
@@ -240,17 +244,50 @@ class SolusHermesUI:
             return bool(st.extra.get("loaded", False))
         return True
 
-    def _invalidate(self, min_interval: float = 0.06) -> None:
-        now = time.monotonic()
-        if min_interval > 0 and (now - self._last_invalidate) < min_interval:
-            return
-        self._last_invalidate = now
+    def _term_height(self) -> int:
         app = self._app
-        if app is not None and getattr(app, "is_running", False):
+        if app is not None:
             try:
-                app.invalidate()
+                return max(12, int(app.output.get_size().rows))
             except Exception:
                 pass
+        try:
+            return max(12, shutil.get_terminal_size((72, 24)).lines)
+        except Exception:
+            return 24
+
+    def _invalidate(self, min_interval: float = 0.06) -> None:
+        app = self._app
+        if app is None or not getattr(app, "is_running", False):
+            return
+        now = time.monotonic()
+        wait = min_interval - (now - self._last_invalidate) if min_interval > 0 else 0.0
+        if wait > 0:
+            if not self._pending_invalidate:
+                loop = getattr(app, "loop", None)
+                if loop is not None and loop.is_running():
+                    self._pending_invalidate = True
+
+                    def _flush() -> None:
+                        self._pending_invalidate = False
+                        self._last_invalidate = time.monotonic()
+                        try:
+                            if getattr(app, "is_running", False):
+                                app.invalidate()
+                        except Exception:
+                            pass
+
+                    try:
+                        loop.call_soon_threadsafe(loop.call_later, wait, _flush)
+                    except Exception:
+                        self._pending_invalidate = False
+            return
+        self._pending_invalidate = False
+        self._last_invalidate = now
+        try:
+            app.invalidate()
+        except Exception:
+            pass
 
     def _emit_scrollback(self, text: str) -> None:
         if not text:
@@ -366,7 +403,7 @@ class SolusHermesUI:
         ) or [raw_line]
         return "\n".join(self._style_inline(ln) for ln in wrapped)
 
-    def _render_header(self) -> None:
+    def _render_header(self, *, include_history: bool = True) -> None:
         st = self.solus_app.engine.status()
         online = self._is_online()
         s_col = _EMERALD if online else _BRONZE
@@ -381,7 +418,8 @@ class SolusHermesUI:
             f"({_GOLD}Tab{_MUTED} autocomplete / tool drawer).{_RST}"
         )
         self._emit_scrollback(block)
-        self._render_history()
+        if include_history:
+            self._render_history()
 
     def _render_history(self) -> None:
         try:
@@ -448,16 +486,24 @@ class SolusHermesUI:
             tool_lbl = self._activity_tool_label
             step = self._activity_step
             elapsed = time.monotonic() - self._activity_start if self._activity_start > 0 else 0.0
-        frags = self._shimmer_thinking_fragments(lbl, step)
-        frags.append(("class:spinner-dim", f"  ({_format_elapsed(elapsed)})"))
-        if tool_lbl and not self._tool_calls_turn:
-            gear = ("⚙", "⟳")[(step // 2) % 2]
-            frags.append(("", "\n"))
-            frags.extend([("#6C6C6C", f"{gear} tool: "), ("#5FAFAF", tool_lbl)])
+        frame = SPINNER_FRAMES[step % len(SPINNER_FRAMES)]
+        frags: list[tuple[str, str]] = [
+            ("#ffd700", f"{frame} "),
+            ("#8a8a8a", f"{lbl}..."),
+        ]
+        if tool_lbl:
+            frags.extend([
+                ("#6C6C6C", "  · "),
+                ("#5FAFAF", f"⚙ {tool_lbl}"),
+            ])
+        frags.append(("class:spinner-dim", f" ({int(elapsed)}s)"))
         return frags
 
     def _wrap_stream_visual_lines(self, text: str) -> list[str]:
         wrap_w = max(16, self._box_width() - 2)
+        key = (text, wrap_w)
+        if self._stream_cache_key == key:
+            return self._stream_cache_lines
         visual_lines: list[str] = []
         for raw_ln in text.splitlines():
             if not raw_ln.strip():
@@ -473,6 +519,8 @@ class SolusHermesUI:
                 visual_lines.extend(wrapped)
         if text.endswith("\n"):
             visual_lines.append("")
+        self._stream_cache_key = key
+        self._stream_cache_lines = visual_lines
         return visual_lines
 
     def _get_live_stream_fragments(self) -> list[tuple[str, str]]:
@@ -483,7 +531,6 @@ class SolusHermesUI:
             committed = self._stream_committed_count
             header_done = self._stream_header_emitted
             model = self._short_model()
-            elapsed = time.monotonic() - self._turn_start if self._turn_start > 0 else 0.0
         w = self._box_width()
         visual_lines = self._wrap_stream_visual_lines(text)
         shown = visual_lines[committed:]
@@ -491,7 +538,7 @@ class SolusHermesUI:
             return []
         frags: list[tuple[str, str]] = []
         if not header_done:
-            title = f" {model} · {_format_elapsed(elapsed)} "
+            title = f" {model} "
             fill = max(0, w - 3 - get_cwidth(title))
             frags.extend([
                 ("#875f00", "╭─"),
@@ -612,8 +659,8 @@ class SolusHermesUI:
                     if not self._activity_active:
                         break
                     self._activity_step += 1
-                self._invalidate(min_interval=0.09)
-                time.sleep(0.11)
+                self._invalidate(min_interval=0.07)
+                time.sleep(0.08)
 
         t = threading.Thread(target=_spin, daemon=True)
         self._spinner_thread = t
@@ -634,6 +681,8 @@ class SolusHermesUI:
             self._stream_buf = ""
             self._stream_header_emitted = False
             self._stream_committed_count = 0
+            self._stream_cache_key = None
+            self._stream_cache_lines = []
         self._invalidate(min_interval=0.0)
 
     def _write_stream_chunk(self, chunk: str) -> None:
@@ -648,7 +697,7 @@ class SolusHermesUI:
                 self._stream_committed_count = 0
             self._stream_buf += chunk
             visual_lines = self._wrap_stream_visual_lines(self._stream_buf)
-            max_live = 10
+            max_live = min(16, max(8, self._term_height() - 8))
             uncommitted = len(visual_lines) - self._stream_committed_count
             if uncommitted > max_live:
                 flush_to = max(self._stream_committed_count, len(visual_lines) - (max_live - 2))
@@ -660,7 +709,7 @@ class SolusHermesUI:
                 self._stream_committed_count = flush_to
         if flush_lines:
             self._emit_scrollback("\n".join(flush_lines))
-        self._invalidate(min_interval=0.025)
+        self._invalidate(min_interval=0.012)
 
     def _close_stream_box(self, footer_note: str = "") -> None:
         with self._lock:
@@ -673,6 +722,8 @@ class SolusHermesUI:
             self._stream_open = False
             self._stream_header_emitted = False
             self._stream_committed_count = 0
+            self._stream_cache_key = None
+            self._stream_cache_lines = []
         visual_lines = self._wrap_stream_visual_lines(full_text)
         lines_to_emit: list[str] = []
         if not header_done:
@@ -685,10 +736,58 @@ class SolusHermesUI:
         self._emit_scrollback("\n".join(lines_to_emit))
         self._invalidate(min_interval=0.0)
 
+    def _clear_screen_sync(self) -> None:
+        with self._lock:
+            self._scrollback_buffer.clear()
+        app = self._app
+
+        def _do_clear() -> None:
+            out = getattr(app, "output", None) if app is not None else None
+            if out is not None:
+                try:
+                    out.write_raw("\033[3J\033[2J\033[H")
+                    out.flush()
+                except Exception:
+                    pass
+            else:
+                raw_out = getattr(sys, "__stdout__", sys.stdout)
+                raw_out.write("\033[3J\033[2J\033[H")
+                raw_out.flush()
+            if app is not None:
+                try:
+                    app.renderer.reset()
+                except Exception:
+                    pass
+
+        if app is not None and getattr(app, "is_running", False):
+            loop = getattr(app, "loop", None)
+            if loop is not None and loop.is_running():
+                done = threading.Event()
+
+                def _sched() -> None:
+                    try:
+                        coro = run_in_terminal(_do_clear)
+                        if coro is not None and (inspect.isawaitable(coro) or inspect.iscoroutine(coro)):
+                            fut = asyncio.ensure_future(coro)
+                            fut.add_done_callback(lambda _f: done.set())
+                            return
+                    except Exception:
+                        pass
+                    done.set()
+
+                try:
+                    loop.call_soon_threadsafe(_sched)
+                    done.wait(timeout=1.5)
+                    return
+                except Exception:
+                    pass
+        _do_clear()
+
     def _handle_turn(self, text: str) -> bool:
         """Process one user input line; return False to exit."""
         if text.startswith("/"):
-            res = handle_slash_command(text, self.solus_app, self.session_id, color=True)
+            with _silence_worker_logs():
+                res = handle_slash_command(text, self.solus_app, self.session_id, color=True)
             if res.back_to_menu:
                 self._return_code = 10
                 return False
@@ -696,12 +795,8 @@ class SolusHermesUI:
                 self._return_code = 0
                 return False
             if res.clear_screen:
-                with self._lock:
-                    self._scrollback_buffer.clear()
-                out = getattr(sys, "__stdout__", sys.stdout)
-                out.write("\033[3J\033[2J\033[H")
-                out.flush()
-                self._render_header()
+                self._clear_screen_sync()
+                self._render_header(include_history=False)
                 return True
             switched = bool(res.new_session_id and res.new_session_id != self.session_id)
             if res.new_session_id:
@@ -772,7 +867,14 @@ class SolusHermesUI:
                             emitted_any = True
                             self._stop_spinner()
                             self._open_stream_box()
-                        self._write_stream_chunk(piece)
+                        if len(piece) <= 4:
+                            self._write_stream_chunk(piece)
+                        else:
+                            for ch in piece:
+                                if self._cancel_event.is_set():
+                                    break
+                                self._write_stream_chunk(ch)
+                                time.sleep(0.012)
         except Exception as exc:
             self._stop_spinner()
             if emitted_any:
@@ -817,9 +919,7 @@ class SolusHermesUI:
         )
 
         def _spinner_height() -> int:
-            if not self._activity_active:
-                return 0
-            return 2 if (self._activity_tool_label and not self._tool_calls_turn) else 1
+            return 1 if self._activity_active else 0
 
         def _detail_panel_height() -> int:
             if not self._tool_details_open:
@@ -885,23 +985,24 @@ class SolusHermesUI:
         def _submit_worker(cleaned: str) -> None:
             should_exit = False
             try:
-                self._turn_count += 1
-                self._turn_start = time.monotonic()
-                wrapped_user = "\n".join(
-                    textwrap.wrap(
-                        cleaned,
-                        width=max(20, self._box_width()),
-                        initial_indent="● ",
-                        subsequent_indent="  ",
-                        break_long_words=False,
-                        break_on_hyphens=False,
+                if cleaned.strip().lower() != "/clear":
+                    self._turn_count += 1
+                    self._turn_start = time.monotonic()
+                    wrapped_user = "\n".join(
+                        textwrap.wrap(
+                            cleaned,
+                            width=max(20, self._box_width()),
+                            initial_indent="● ",
+                            subsequent_indent="  ",
+                            break_long_words=False,
+                            break_on_hyphens=False,
+                        )
+                        or [f"● {cleaned}"]
                     )
-                    or [f"● {cleaned}"]
-                )
-                self._emit_scrollback(
-                    f"{self._status_divider(include_timer=False)}\n"
-                    f"{_BOLD}{_GOLD}{wrapped_user}{_RST}"
-                )
+                    self._emit_scrollback(
+                        f"{self._status_divider(include_timer=False)}\n"
+                        f"{_BOLD}{_GOLD}{wrapped_user}{_RST}"
+                    )
                 cont = self._handle_turn(cleaned)
                 if not cont:
                     should_exit = True
