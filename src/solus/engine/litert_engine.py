@@ -124,6 +124,8 @@ class LiteRTEngine(BaseEngine):
         self._busy = 0
         self._idle_unloaded = False
         self._loading = False
+        self._warmed_path = ""
+        self._warmed_backend = ""
         self._idle_timer: threading.Timer | None = None
         try:
             minutes = float(os.environ.get("SOLUS_IDLE_UNLOAD_MIN", "10"))
@@ -294,6 +296,7 @@ class LiteRTEngine(BaseEngine):
                 if not quiet:
                     print(f"[SOLUS] Gagal memuat model: {exc}", flush=True)
                 raise
+            self._warmup_locked(quiet=quiet)
             self._idle_unloaded = False
             self._arm_idle_timer()
             emit_tool_event("model_load", "Model siap", "done")
@@ -303,6 +306,54 @@ class LiteRTEngine(BaseEngine):
                     flush=True,
                 )
             return self.status()
+
+    def _warmup_locked(self, *, quiet: bool = False) -> None:
+        """Run a 1-token throwaway turn to warm GPU shaders and KV-cache allocator."""
+        if os.environ.get("SOLUS_WARMUP", "1").strip() == "0":
+            return
+        engine = self._engine
+        if engine is None:
+            return
+        if self._warmed_path == self._loaded_path and self._warmed_backend == self._loaded_backend:
+            return
+        if not type(engine).__module__.startswith("litert_lm"):
+            return
+        create_fn = getattr(engine, "create_conversation", None)
+        if not callable(create_fn):
+            return
+        tmp_conv = None
+        try:
+            kwargs: dict[str, Any] = {"messages": [{"role": "system", "content": "ok"}]}
+            try:
+                sdk_t = self._import_sdk()
+                tc_cls = getattr(sdk_t, "ThinkingConfig", None)
+                if tc_cls is not None:
+                    kwargs["thinking_config"] = tc_cls(enable_thinking=False)
+            except Exception:
+                pass
+            try:
+                tmp_conv = create_fn(**kwargs)
+            except TypeError:
+                kwargs.pop("thinking_config", None)
+                try:
+                    tmp_conv = create_fn(**kwargs)
+                except TypeError:
+                    tmp_conv = create_fn()
+            send_fn = getattr(tmp_conv, "send_message", None)
+            if callable(send_fn):
+                try:
+                    send_fn("hi", max_output_tokens=1)
+                except TypeError:
+                    send_fn("hi")
+            self._warmed_path = self._loaded_path
+            self._warmed_backend = self._loaded_backend
+            if not quiet:
+                print("[SOLUS] Warm-up GPU/KV-cache selesai.", flush=True)
+        except Exception as exc:
+            if not quiet:
+                print(f"[SOLUS] Warm-up dilewati: {exc}", flush=True)
+        finally:
+            _close_native(tmp_conv)
 
     def _conv_char_budget(self, max_tokens: int) -> int:
         ctx_tokens = max(512, int(self.settings.max_num_tokens or 4096))
@@ -425,6 +476,8 @@ class LiteRTEngine(BaseEngine):
             self._engine = None
             self._loaded_path = ""
             self._loaded_backend = ""
+            self._warmed_path = ""
+            self._warmed_backend = ""
         for conv in convs_to_close:
             _close_native(conv)
         convs_to_close.clear()
