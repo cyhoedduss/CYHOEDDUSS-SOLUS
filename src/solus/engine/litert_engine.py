@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import gc
 import importlib
@@ -14,6 +15,37 @@ from typing import Any, Callable, Iterator
 from solus.config import RuntimeSettings, SolusConfig, discover_litert_models
 from solus.engine.base import VISION_IGNORED_NOTE, BaseEngine, EngineStatus
 from solus.tools.events import emit_tool_event
+
+
+def _close_native(obj: Any) -> None:
+    """Safely close a native LiteRT-LM object (conversation or engine)."""
+    if obj is None:
+        return
+    close_fn = getattr(obj, "close", None)
+    if callable(close_fn):
+        try:
+            close_fn()
+        except Exception:
+            pass
+        return
+    exit_fn = getattr(obj, "__exit__", None)
+    if callable(exit_fn):
+        try:
+            exit_fn(None, None, None)
+        except Exception:
+            pass
+
+
+@contextlib.contextmanager
+def _silence_stdio():
+    """Silence native C++ stdout/stderr on TTY during background unload."""
+    try:
+        from solus.ui.loader import silence_native_stdio
+    except Exception:
+        yield
+        return
+    with silence_native_stdio():
+        yield
 
 
 def _extract_text(chunk: Any) -> str:
@@ -309,20 +341,27 @@ class LiteRTEngine(BaseEngine):
         with self._lock:
             if timer is not self._idle_timer or self._busy:
                 return
-            print("[SOLUS] Model menganggur — dilepas dari RAM.", flush=True)
+        with _silence_stdio():
             self.unload()
+        with self._lock:
             self._idle_unloaded = True
-        gc.collect()
 
     def reset_conversation(self) -> None:
+        stale = None
         with self._lock:
+            if self._active_conv is not None and self._active_conv is not self._inflight_conv:
+                stale = self._active_conv
             self._active_conv = None
             self._active_conv_sig = None
             self._active_conv_chars = 0
+        _close_native(stale)
 
     def cancel_active(self) -> None:
+        stale = None
         with self._lock:
             conv = self._inflight_conv or self._active_conv
+            if self._active_conv is not None and self._active_conv is not self._inflight_conv:
+                stale = self._active_conv
             self._active_conv = None
             self._active_conv_sig = None
             self._active_conv_chars = 0
@@ -333,26 +372,32 @@ class LiteRTEngine(BaseEngine):
                     cancel_fn()
                 except Exception:
                     pass
+        _close_native(stale)
 
     def unload(self) -> None:
+        convs_to_close: list[Any] = []
+        seen_ids: set[int] = set()
+        engine = None
         with self._lock:
             self._cancel_idle_timer()
+            for obj in (self._active_conv, self._inflight_conv):
+                if obj is not None and id(obj) not in seen_ids:
+                    seen_ids.add(id(obj))
+                    convs_to_close.append(obj)
             self._active_conv = None
             self._active_conv_sig = None
             self._active_conv_chars = 0
-            if self._engine is not None:
-                close_fn = getattr(self._engine, "close", None) or getattr(self._engine, "__exit__", None)
-                if callable(close_fn):
-                    try:
-                        if close_fn.__name__ == "__exit__":
-                            close_fn(None, None, None)
-                        else:
-                            close_fn()
-                    except Exception:
-                        pass
+            self._inflight_conv = None
+            engine = self._engine
             self._engine = None
             self._loaded_path = ""
             self._loaded_backend = ""
+        for conv in convs_to_close:
+            _close_native(conv)
+        convs_to_close.clear()
+        if engine is not None:
+            gc.collect()
+            _close_native(engine)
 
     def list_models(self, *, force: bool = False) -> list[dict[str, Any]]:
         now = time.monotonic()
@@ -437,6 +482,7 @@ class LiteRTEngine(BaseEngine):
         thinking_on = bool(getattr(self.settings, "thinking_enabled", False))
         conv_sig = (session_id, system_joined, bool(tools), has_images, thinking_on) if session_id else None
         conv = None
+        stale_conv = None
         if conv_sig is not None:
             with self._lock:
                 if self._active_conv is not None and self._active_conv_sig == conv_sig:
@@ -448,9 +494,13 @@ class LiteRTEngine(BaseEngine):
                             f"[SOLUS] Konteks conv ({self._active_conv_chars} + {len(prompt_text)} > {budget}) — reset & potong riwayat.",
                             flush=True,
                         )
+                        if self._active_conv is not self._inflight_conv:
+                            stale_conv = self._active_conv
                         self._active_conv = None
                         self._active_conv_sig = None
                         self._active_conv_chars = 0
+        if stale_conv is not None:
+            _close_native(stale_conv)
 
         if conv is None:
             tool_chars = self._tools_overhead(tools)

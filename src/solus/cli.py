@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import argparse
 import os
+import socket
 import sys
 import threading
 import webbrowser
 from pathlib import Path
 
 from solus import __version__
-from solus.config import SolusConfig
+from solus.config import SolusConfig, default_base_dir
 from solus.web.server import SolusApp, create_server
 
 _DEFAULT_VIEW_PACKAGES = (
@@ -98,7 +99,21 @@ def _open_browser_async(url: str) -> None:
     threading.Thread(target=_open_browser, daemon=True).start()
 
 
+def _is_port_in_use(host: str, port: int) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=0.35):
+            return True
+    except OSError:
+        return False
+
+
 def _run_web_ui(app: SolusApp, cfg: SolusConfig, *, open_browser: bool) -> int:
+    if _is_port_in_use(cfg.host, cfg.port):
+        print(
+            f"[SOLUS] Port {cfg.host}:{cfg.port} sudah dipakai sesi SOLUS lain. "
+            "Tutup sesi lama terlebih dahulu atau gunakan --port lain."
+        )
+        return 10
     server = create_server(app)
     url = f"http://{cfg.host}:{cfg.port}"
     print(f"CYHOEDDUSS-SOLUS v{__version__} berjalan di {url}")
@@ -140,7 +155,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--curses", action="store_true", help="Jalankan Curses Terminal UI penuh ala MNEMOS Hermes")
     args = parser.parse_args(argv)
 
-    base_dir = Path(args.home).expanduser().resolve() if args.home else Path.cwd().resolve()
+    base_dir = Path(args.home).expanduser().resolve() if args.home else default_base_dir()
     cfg = SolusConfig(base_dir=base_dir, host=args.host, port=args.port)
     app = SolusApp(cfg)
 
