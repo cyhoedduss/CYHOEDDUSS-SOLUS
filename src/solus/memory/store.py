@@ -15,12 +15,29 @@ def _now() -> int:
     return int(time.time())
 
 
+_ID_STOPWORDS = frozenset(
+    """ada adalah agar aku anda apa apakah atau bagaimana bagi bahwa banyak berapa bisa buat buatkan dalam dan dari dengan di dia dong ini itu jadi jangan jelaskan juga kah kalau kami kamu karena ke kenapa kita lagi lalu mana mau mengapa mereka pada paling punya saja sama sangat saya sebagai seperti siapa sih sudah tanpa tapi tentang tidak tolong untuk ya yang""".split()
+)
+
+
+def _query_tokens(raw: str) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for tok in re.findall(r"[\w]+", (raw or "").lower()):
+        if len(tok) < 2 or tok in _ID_STOPWORDS or tok in seen:
+            continue
+        seen.add(tok)
+        out.append(tok)
+        if len(out) >= 8:
+            break
+    return out
+
+
 def _fts_query(raw: str) -> str:
-    tokens = re.findall(r"[\w]+", raw.lower())
-    clean = [t for t in tokens if len(t) >= 2]
+    clean = _query_tokens(raw)
     if not clean:
         return ""
-    return " OR ".join(f'"{t}"*' for t in clean[:8])
+    return " OR ".join(f'"{t}"*' for t in clean)
 
 
 class SolusStore:
@@ -206,9 +223,12 @@ class SolusStore:
         return [dict(r) for r in rows]
 
     def search_memories(self, query: str, limit: int = 4) -> list[dict[str, Any]]:
-        fts_q = _fts_query(query)
+        tokens = _query_tokens(query)
+        if not tokens:
+            return []
+        fts_q = " OR ".join(f'"{t}"*' for t in tokens)
         with self._lock:
-            if self._fts_enabled and fts_q:
+            if self._fts_enabled:
                 try:
                     rows = self._conn.execute(
                         """
@@ -221,16 +241,18 @@ class SolusStore:
                         """,
                         (fts_q, limit),
                     ).fetchall()
-                    if rows:
-                        return [dict(r) for r in rows]
+                    return [dict(r) for r in rows]
                 except sqlite3.OperationalError:
                     pass
-            like_q = f"%{(query or '').strip()[:40]}%"
-            if like_q == "%%":
-                return []
+            clauses = " OR ".join(["(content LIKE ? OR tag LIKE ?)"] * len(tokens))
+            params: list[Any] = []
+            for tok in tokens:
+                pat = f"%{tok}%"
+                params.extend([pat, pat])
+            params.append(limit)
             rows = self._conn.execute(
-                "SELECT id, content, tag, created_at FROM memories WHERE content LIKE ? OR tag LIKE ? ORDER BY created_at DESC LIMIT ?",
-                (like_q, like_q, limit),
+                f"SELECT id, content, tag, created_at FROM memories WHERE {clauses} ORDER BY created_at DESC LIMIT ?",
+                params,
             ).fetchall()
         return [dict(r) for r in rows]
 

@@ -370,6 +370,69 @@ class _ForwardStreamColorizer:
         return "".join(out)
 
 
+
+class _StreamWordWrapper:
+    """ANSI-aware word wrapper for live terminal streaming (prevents mid-word splits)."""
+
+    def __init__(self, width: int) -> None:
+        self.width = max(20, int(width or 80))
+        self._col = 0
+        self._word: list[str] = []
+        self._word_vis = 0
+        self._esc_buf = ""
+
+    def _emit_word(self, out: list[str]) -> None:
+        if not self._word:
+            return
+        if self._col > 0 and self._col + self._word_vis > self.width:
+            out.append("\n")
+            self._col = 0
+        out.append("".join(self._word))
+        self._col += self._word_vis
+        self._word.clear()
+        self._word_vis = 0
+
+    def feed(self, chunk: str) -> str:
+        out: list[str] = []
+        for ch in chunk:
+            if self._esc_buf:
+                self._esc_buf += ch
+                if ch == "m":
+                    self._word.append(self._esc_buf)
+                    self._esc_buf = ""
+                continue
+            if ch == "\x1b":
+                self._esc_buf = ch
+                continue
+            if ch == "\n":
+                self._emit_word(out)
+                out.append("\n")
+                self._col = 0
+                continue
+            if ch in (" ", "\t"):
+                self._emit_word(out)
+                if self._col >= self.width:
+                    out.append("\n")
+                    self._col = 0
+                else:
+                    out.append(" ")
+                    self._col += 1
+                continue
+            self._word.append(ch)
+            self._word_vis += 1
+            if self._word_vis >= self.width:
+                self._emit_word(out)
+        return "".join(out)
+
+    def flush(self) -> str:
+        out: list[str] = []
+        if self._esc_buf:
+            self._word.append(self._esc_buf)
+            self._esc_buf = ""
+        self._emit_word(out)
+        return "".join(out)
+
+
 def _print_banner(app: Any, color: bool) -> None:
     st = app.engine.status()
     cols = shutil.get_terminal_size((80, 24)).columns
@@ -516,6 +579,8 @@ def run_plain_ui(app: Any) -> int:
         used_tools: list[str] = [t_name for t_name, _ in pre_tools]
         created_files: list[dict[str, Any]] = []
         colorizer = _ForwardStreamColorizer(color=color)
+        stream_cols = max(20, shutil.get_terminal_size((80, 24)).columns - 1)
+        wrapper = _StreamWordWrapper(width=min(82, stream_cols))
         model_label = app.engine.status().model or app.settings.engine or "solus"
 
         with silence_native_stdio() as real_out:
@@ -588,7 +653,9 @@ def run_plain_ui(app: Any) -> int:
                     if not state_box["closed"]:
                         _finish_header()
                     tok_est += max(1, len(delta.split()))
-                    rendered = colorizer.feed(delta)
+                    rendered = wrapper.feed(colorizer.feed(delta))
+                    if not rendered:
+                        continue
                     if len(rendered) <= 4 or not color:
                         real_out.write(rendered)
                         real_out.flush()
@@ -598,7 +665,7 @@ def run_plain_ui(app: Any) -> int:
                             real_out.flush()
                             time.sleep(0.008)
                 _finish_header()
-                tail = colorizer.flush()
+                tail = wrapper.feed(colorizer.flush()) + wrapper.flush()
                 if tail:
                     real_out.write(tail)
                 elapsed = max(0.05, time.perf_counter() - started)

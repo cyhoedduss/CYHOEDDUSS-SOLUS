@@ -66,6 +66,26 @@ class TestMemoryAndChat(unittest.TestCase):
             self.assertIn("suka kopi hitam", eng.last_messages[-1]["content"])
             store.close()
 
+    def test_system_prompt_date_always_on_and_web_rules_when_tools_enabled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = SolusConfig(base_dir=Path(tmp))
+            store = SolusStore(cfg.db_path)
+            eng = MockEngine()
+            sess = store.create_session("Sesi")
+
+            svc_off = ChatService(cfg, store, eng, RuntimeSettings(tools_enabled=False))
+            msgs_off, _ = svc_off.build_messages(sess["id"], "besok hari apa?")
+            sys_off = msgs_off[0]["content"]
+            self.assertIn("Tanggal lokal:", sys_off)
+            self.assertIn("Besok:", sys_off)
+            self.assertNotIn("Aturan tool web:", sys_off)
+
+            svc_on = ChatService(cfg, store, eng, RuntimeSettings(tools_enabled=True))
+            msgs_on, _ = svc_on.build_messages(sess["id"], "berita hari ini")
+            sys_on = msgs_on[0]["content"]
+            self.assertIn("Tanggal lokal:", sys_on)
+            self.assertIn("Aturan tool web:", sys_on)
+            store.close()
 
     def test_store_list_messages_pagination(self):
         with tempfile.TemporaryDirectory() as tmp:

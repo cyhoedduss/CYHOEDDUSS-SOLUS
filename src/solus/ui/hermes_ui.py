@@ -533,7 +533,9 @@ class SolusHermesUI:
             model = self._short_model()
         w = self._box_width()
         visual_lines = self._wrap_stream_visual_lines(text)
-        shown = visual_lines[committed:]
+        max_live = min(16, max(8, self._term_height() - 8))
+        rem = visual_lines[committed:]
+        shown = rem[-max_live:] if len(rem) > max_live else rem
         if not shown:
             return []
         frags: list[tuple[str, str]] = []
@@ -575,7 +577,8 @@ class SolusHermesUI:
             committed = self._stream_committed_count
             header_done = self._stream_header_emitted
         visual_lines = self._wrap_stream_visual_lines(text)
-        rem = len(visual_lines) - committed
+        max_live = min(16, max(8, self._term_height() - 8))
+        rem = min(max_live, len(visual_lines) - committed)
         if rem <= 0:
             return 0
         return rem + (0 if header_done else 1)
@@ -688,7 +691,6 @@ class SolusHermesUI:
     def _write_stream_chunk(self, chunk: str) -> None:
         if not chunk:
             return
-        flush_lines: list[str] = []
         with self._lock:
             if not self._stream_open:
                 self._stream_open = True
@@ -696,20 +698,7 @@ class SolusHermesUI:
                 self._stream_header_emitted = False
                 self._stream_committed_count = 0
             self._stream_buf += chunk
-            visual_lines = self._wrap_stream_visual_lines(self._stream_buf)
-            max_live = min(16, max(8, self._term_height() - 8))
-            uncommitted = len(visual_lines) - self._stream_committed_count
-            if uncommitted > max_live:
-                flush_to = max(self._stream_committed_count, len(visual_lines) - (max_live - 2))
-                if not self._stream_header_emitted:
-                    flush_lines.append(self._box_top(self._short_model()))
-                    self._stream_header_emitted = True
-                for ln in visual_lines[self._stream_committed_count : flush_to]:
-                    flush_lines.append(self._style_inline(ln) if ln.strip() else "")
-                self._stream_committed_count = flush_to
-        if flush_lines:
-            self._emit_scrollback("\n".join(flush_lines))
-        self._invalidate(min_interval=0.012)
+        self._invalidate(min_interval=0.016)
 
     def _close_stream_box(self, footer_note: str = "") -> None:
         with self._lock:
@@ -874,7 +863,7 @@ class SolusHermesUI:
                                 if self._cancel_event.is_set():
                                     break
                                 self._write_stream_chunk(ch)
-                                time.sleep(0.012)
+                                time.sleep(0.016)
         except Exception as exc:
             self._stop_spinner()
             if emitted_any:
