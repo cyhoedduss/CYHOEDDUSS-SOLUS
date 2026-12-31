@@ -30,6 +30,7 @@ COMMAND_SPECS: tuple[tuple[str, str, str, str], ...] = (
     ("Notes", "/catat", "/catat <text>", "Add a new note to catatan.md"),
     ("Notes", "/catatan", "/catatan [filter]", "List notes (all, hari ini, kemarin, besok, keyword)"),
     ("Notes", "/selesai", "/selesai <target>", "Mark note(s) done and delete from catatan.md"),
+    ("Notes", "/ringkas", "/ringkas", "Daily briefing (today, overdue, tomorrow, counts)"),
     ("Memory & Persona", "/persona", "/persona [text]", "View or update system persona"),
     ("Model & Tools", "/model", "/model [num|name]", "List or switch .litertlm models"),
     ("Model & Tools", "/backend", "/backend <gpu|cpu>", "Switch backend and reload model"),
@@ -315,7 +316,7 @@ def handle_slash_command(
             app.engine.reset_conversation()
         return CommandResult(handled=True, output=f"Updated memory [{idx + 1}]: {updated['content']}")
 
-    if cmd in ("/catat", "/catatan", "/selesai"):
+    if cmd in ("/catat", "/catatan", "/selesai", "/ringkas"):
         qa = app.chat.maybe_quick_action(raw)
         if qa.handled:
             return CommandResult(handled=True, output=qa.reply)

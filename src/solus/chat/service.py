@@ -12,7 +12,8 @@ from solus.engine.base import VISION_IGNORED_NOTE, BaseEngine
 from solus.memory.store import SolusStore
 from solus.tools import get_default_tools
 from solus.tools.clock import format_date_context
-from solus.tools.notes import add_note_entry, complete_note_entry, format_notes_output
+from solus.tools.notes import add_note_entry, build_daily_briefing, complete_note_entry, format_notes_output
+from solus.tools.files import ALLOWED_EXTS as _WORKSPACE_EXTS
 
 _TOOL_WEB_GUIDANCE = (
     "Aturan tool web:\n"
@@ -43,6 +44,10 @@ _LOCATION_HINT_RE = re.compile(
     re.I,
 )
 _LOCATION_MEMORY_QUERY = "tinggal lokasi kota alamat domisili rumah daerah"
+_BRIEFING_RE = re.compile(
+    r"^\s*(?:tolong\s+|tampilkan\s+|cek\s+|lihat\s+|minta\s+)?(?:ringkasan|ringkas|briefing|rekap)(?:\s+hari\s+ini)?\s*[?.!]*\s*$",
+    re.I,
+)
 
 
 @dataclass
@@ -106,6 +111,22 @@ class ChatService:
                 return QuickActionResult(True, "Format: /selesai <nomor|kata kunci|hari ini|kemarin>")
             out = complete_note_entry(self.config.notes_path, target)
             return QuickActionResult(True, out, "catatan diperbarui")
+        if lower == "/ringkas" or _BRIEFING_RE.match(raw):
+            mem_n = len(self.store.list_memories())
+            file_n = 0
+            out_dir = self.config.outputs_dir
+            if out_dir.exists():
+                file_n = sum(
+                    1
+                    for p in out_dir.iterdir()
+                    if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in _WORKSPACE_EXTS
+                )
+            out = build_daily_briefing(
+                self.config.notes_path,
+                memory_count=mem_n,
+                file_count=file_n,
+            )
+            return QuickActionResult(True, out, "ringkasan hari ini")
         return QuickActionResult(False)
 
     def build_messages(

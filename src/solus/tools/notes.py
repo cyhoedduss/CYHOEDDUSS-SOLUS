@@ -447,3 +447,103 @@ def make_note_tools(notes_path: Path) -> list[Callable[..., str]]:
         return out
 
     return [read_notes, add_note, edit_note, complete_note]
+
+
+def _greeting_for(dt: datetime) -> str:
+    mins = dt.hour * 60 + dt.minute
+    if 240 <= mins < 660:
+        return "Selamat pagi"
+    if 660 <= mins < 900:
+        return "Selamat siang"
+    if 900 <= mins < 1110:
+        return "Selamat sore"
+    return "Selamat malam"
+
+
+def build_daily_briefing(
+    notes_path: Path,
+    *,
+    memory_count: int = 0,
+    file_count: int = 0,
+    now: datetime | None = None,
+) -> str:
+    """Build an instant, zero-token, TTS-friendly daily briefing from catatan.md."""
+    cur = _now_local(now)
+    today_iso = cur.strftime("%Y-%m-%d")
+    tomorrow_iso = (cur + timedelta(days=1)).strftime("%Y-%m-%d")
+
+    header = f"{_greeting_for(cur)}. {_day_name(cur)}, {_format_id_date(today_iso)} pukul {cur.strftime('%H:%M')}."
+    entries = _load_and_prune(notes_path)
+
+    overdue: list[NoteEntry] = []
+    today_items: list[NoteEntry] = []
+    tomorrow_items: list[NoteEntry] = []
+    upcoming: list[NoteEntry] = []
+
+    for e in entries:
+        if e.target_date:
+            if e.target_date < today_iso:
+                overdue.append(e)
+            elif e.target_date == today_iso:
+                today_items.append(e)
+            elif e.target_date == tomorrow_iso:
+                tomorrow_items.append(e)
+            else:
+                upcoming.append(e)
+        elif e.date == today_iso:
+            today_items.append(e)
+        else:
+            upcoming.append(e)
+
+    upcoming.sort(key=lambda e: (e.target_date or "9999-12-31", e.date, e.time))
+
+    sections: list[str] = [header]
+    if not entries:
+        sections.append("Tidak ada catatan aktif saat ini.")
+    else:
+        if overdue:
+            lines = [f"Terlambat ({len(overdue)}):"]
+            for e in overdue[:5]:
+                cd = _countdown_label(e.target_date, today_iso)
+                lines.append(f"- {e.text} ({cd})")
+            if len(overdue) > 5:
+                lines.append(f"- ...dan {len(overdue) - 5} catatan terlambat lainnya.")
+            sections.append("\n".join(lines))
+
+        if today_items:
+            lines = [f"Hari ini ({len(today_items)}):"]
+            for e in today_items[:6]:
+                lines.append(f"- {e.text}")
+            if len(today_items) > 6:
+                lines.append(f"- ...dan {len(today_items) - 6} catatan hari ini lainnya.")
+            sections.append("\n".join(lines))
+
+        if tomorrow_items:
+            lines = [f"Besok ({len(tomorrow_items)}):"]
+            for e in tomorrow_items[:5]:
+                lines.append(f"- {e.text}")
+            if len(tomorrow_items) > 5:
+                lines.append(f"- ...dan {len(tomorrow_items) - 5} catatan besok lainnya.")
+            sections.append("\n".join(lines))
+
+        if upcoming:
+            lines = [f"Mendatang ({len(upcoming)}):"]
+            for e in upcoming[:3]:
+                if e.target_date:
+                    cd = _countdown_label(e.target_date, today_iso)
+                    lines.append(f"- {e.text} ({_format_id_date(e.target_date)}, {cd})")
+                else:
+                    lines.append(f"- {e.text} (dicatat {_format_id_date(e.date)})")
+            if len(upcoming) > 3:
+                lines.append(f"- ...dan {len(upcoming) - 3} catatan lainnya.")
+            sections.append("\n".join(lines))
+
+    meta_parts: list[str] = []
+    if memory_count > 0:
+        meta_parts.append(f"{memory_count} memori")
+    if file_count > 0:
+        meta_parts.append(f"{file_count} file di workspace")
+    if meta_parts:
+        sections.append("Tersimpan: " + ", ".join(meta_parts) + ".")
+
+    return "\n\n".join(sections)

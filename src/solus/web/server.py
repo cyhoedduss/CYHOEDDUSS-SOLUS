@@ -237,6 +237,25 @@ def _make_handler(app: SolusApp):
             if path == "/api/memories":
                 self._send_json({"memories": app.store.list_memories()})
                 return
+            if path == "/api/notes":
+                from datetime import datetime
+                from solus.tools.notes import _countdown_label, _format_id_date, _load_and_prune
+
+                today_iso = datetime.now().strftime("%Y-%m-%d")
+                entries = _load_and_prune(app.config.notes_path)
+                items = []
+                for idx, e in enumerate(entries, start=1):
+                    cd = _countdown_label(e.target_date, today_iso) if e.target_date else ""
+                    items.append({
+                        "num": idx,
+                        "text": e.text,
+                        "date_label": _format_id_date(e.date),
+                        "target_label": _format_id_date(e.target_date) if e.target_date else "",
+                        "countdown": cd,
+                        "line": e.format_line(idx, today_iso=today_iso),
+                    })
+                self._send_json({"items": items, "count": len(items)})
+                return
             if path == "/api/persona":
                 self._send_json({"persona": app.config.load_persona()})
                 return
@@ -291,6 +310,20 @@ def _make_handler(app: SolusApp):
             if path == "/api/sessions":
                 sess = app.store.create_session(str(data.get("title") or "Sesi Baru"))
                 self._send_json({"session": sess}, 201)
+                return
+            if path == "/api/notes":
+                from solus.tools.notes import add_note_entry, complete_note_entry
+
+                action = str(data.get("action") or "").strip().lower()
+                if action == "add":
+                    msg = add_note_entry(app.config.notes_path, str(data.get("text") or ""))
+                    self._send_json({"ok": True, "message": msg})
+                    return
+                if action == "complete":
+                    msg = complete_note_entry(app.config.notes_path, str(data.get("target") or ""))
+                    self._send_json({"ok": True, "message": msg})
+                    return
+                self._send_json({"error": "Aksi catatan tidak valid."}, 400)
                 return
 
             if path == "/api/memories/update":

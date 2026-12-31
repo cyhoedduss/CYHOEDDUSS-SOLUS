@@ -1,3 +1,3 @@
 """CYHOEDDUSS-SOLUS — Modular offline AI assistant focused on LiteRT-LM."""
 
-__version__ = "2.5.0"
+__version__ = "2.5.1"

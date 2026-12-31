@@ -581,17 +581,91 @@ async function renderSessionsTab(body) {
   body.innerHTML = `<button class="primary" onclick="newSession()">+ Sesi Baru</button>`;
   if (!sessions.length) {
     body.innerHTML += '<div class="empty">Belum ada sesi.</div>';
+  } else {
+    for (const s of sessions) {
+      const card = document.createElement('div');
+      card.className = `item-card ${s.id === currentSessionId ? 'active' : ''}`;
+      card.innerHTML = `
+        <span class="item-title" onclick="openSession('${esc(s.id)}')">${esc(s.title)}</span>
+        <button class="sm danger" onclick="removeSession('${esc(s.id)}')">Hapus</button>
+      `;
+      body.appendChild(card);
+    }
+  }
+  let noteCount = 0;
+  let notePreview = '';
+  try {
+    const nData = await api('/api/notes');
+    const items = Array.isArray(nData.items) ? nData.items : [];
+    noteCount = items.length;
+    if (noteCount > 0) {
+      notePreview = items[0].text.slice(0, 32) + (items[0].text.length > 32 ? '...' : '');
+    }
+  } catch (_) {}
+  const lbl = document.createElement('div');
+  lbl.className = 'section-label';
+  lbl.style.marginTop = '14px';
+  lbl.textContent = `Catatan (${noteCount})`;
+  body.appendChild(lbl);
+  const noteCard = document.createElement('div');
+  noteCard.className = 'item-card';
+  noteCard.style.cursor = 'pointer';
+  noteCard.onclick = () => openNotesView();
+  noteCard.innerHTML = `
+    <span class="item-title">📝 ${noteCount ? esc(notePreview) : 'Buka catatan.md'}</span>
+    <span class="mem-badge">${noteCount}</span>
+  `;
+  body.appendChild(noteCard);
+}
+
+async function openNotesView() {
+  const body = document.getElementById('sideBody');
+  if (!body) return;
+  let items = [];
+  try {
+    const data = await api('/api/notes');
+    items = Array.isArray(data.items) ? data.items : [];
+  } catch (err) {
+    body.innerHTML = `<div class="err-msg">Gagal memuat catatan: ${esc(err.message)}</div>`;
     return;
   }
-  for (const s of sessions) {
-    const card = document.createElement('div');
-    card.className = `item-card ${s.id === currentSessionId ? 'active' : ''}`;
-    card.innerHTML = `
-      <span class="item-title" onclick="openSession('${esc(s.id)}')">${esc(s.title)}</span>
-      <button class="sm danger" onclick="removeSession('${esc(s.id)}')">Hapus</button>
-    `;
-    body.appendChild(card);
+  body.innerHTML = `
+    <button class="sm" onclick="renderSessionsTab(document.getElementById('sideBody'))">← Kembali ke Sesi</button>
+    <div class="section-label" style="margin-top:10px;">Catatan Aktif (${items.length})</div>
+    <div class="row-inline" style="margin-bottom:8px;">
+      <input id="noteQuickInput" type="text" placeholder="Tambah catatan (mis. 3 hari lagi meeting)" onkeydown="if(event.key==='Enter'){event.preventDefault();addNoteFromSidebar();}" />
+      <button class="primary sm" onclick="addNoteFromSidebar()">Simpan</button>
+    </div>
+    <div id="sideNotesList"></div>
+  `;
+  const list = document.getElementById('sideNotesList');
+  if (!items.length) {
+    list.innerHTML = '<div class="empty">Tidak ada catatan aktif.</div>';
+    return;
   }
+  for (const it of items) {
+    const card = document.createElement('div');
+    card.className = 'item-card';
+    const badge = it.countdown ? `${it.countdown}` : `${it.date_label}`;
+    card.innerHTML = `
+      <span class="item-title"><span class="mem-badge">${esc(badge)}</span>${esc(it.num + '. ' + it.text)}</span>
+      <button class="sm danger" onclick="completeNoteFromSidebar('${esc(String(it.num))}')">×</button>
+    `;
+    list.appendChild(card);
+  }
+}
+
+async function addNoteFromSidebar() {
+  const input = document.getElementById('noteQuickInput');
+  const text = (input?.value || '').trim();
+  if (!text) return;
+  await api('/api/notes', { method: 'POST', body: JSON.stringify({ action: 'add', text }) });
+  await openNotesView();
+}
+
+async function completeNoteFromSidebar(num) {
+  await api('/api/notes', { method: 'POST', body: JSON.stringify({ action: 'complete', target: String(num) }) });
+  await openNotesView();
 }
 
 async function newSession() {

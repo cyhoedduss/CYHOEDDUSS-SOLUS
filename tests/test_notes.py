@@ -229,3 +229,55 @@ class TestNotesTool(unittest.TestCase):
             self.assertIn("halo.txt", handle_slash_command("/storage", app, "s1").output)
             self.assertIn("Halo workspace", handle_slash_command("/storage halo.txt", app, "s1").output)
             self.assertIn("Akses ditolak", handle_slash_command("/storage ../x.txt", app, "s1").output)
+
+    def test_daily_briefing_and_natural_trigger(self):
+        from solus.tools.notes import build_daily_briefing
+        from solus.ui.commands import SLASH_COMMANDS, handle_slash_command
+
+        self.assertIn("/ringkas", SLASH_COMMANDS)
+        with tempfile.TemporaryDirectory() as td:
+            cfg = SolusConfig(base_dir=Path(td))
+            cfg.ensure_dirs()
+            store = SolusStore(cfg.db_path)
+            store.add_memory("Suka kopi hitam", tag="preferensi")
+            cfg.outputs_dir.mkdir(parents=True, exist_ok=True)
+            (cfg.outputs_dir / "draft.txt").write_text("isi", encoding="utf-8")
+
+            t_today = datetime(2026, 12, 31, 14, 5)
+            add_note_entry(cfg.notes_path, "Beli kopi bubuk", now=t_today)
+            add_note_entry(cfg.notes_path, "besok cek server", now=t_today)
+            add_note_entry(cfg.notes_path, "3 hari lagi meeting", now=t_today)
+
+            brief = build_daily_briefing(cfg.notes_path, memory_count=1, file_count=1, now=t_today)
+            self.assertIn("Selamat siang", brief)
+            self.assertIn("Hari ini (1):", brief)
+            self.assertIn("Beli kopi bubuk", brief)
+            self.assertIn("Besok (1):", brief)
+            self.assertIn("cek server", brief)
+            self.assertIn("Mendatang (1):", brief)
+            self.assertIn("meeting", brief)
+            self.assertIn("1 memori, 1 file di workspace", brief)
+            self.assertNotIn("Baterai", brief)
+
+            t_later = datetime(2027, 1, 4, 8, 30)
+            brief_later = build_daily_briefing(cfg.notes_path, now=t_later)
+            self.assertIn("Selamat pagi", brief_later)
+            self.assertIn("Terlambat (2):", brief_later)
+
+            svc = ChatService(cfg, store, _DummyEngine(), RuntimeSettings(tools_enabled=False))
+            for phrase in ("/ringkas", "ringkasan hari ini", "Tolong ringkas hari ini?", "briefing hari ini"):
+                qa = svc.maybe_quick_action(phrase)
+                self.assertTrue(qa.handled, f"not handled: {phrase}")
+                self.assertIn("Beli kopi bubuk", qa.reply)
+
+            class _App:
+                pass
+
+            app = _App()
+            app.config = cfg
+            app.store = store
+            app.chat = svc
+            app.engine = _DummyEngine()
+            res = handle_slash_command("/ringkas", app, "s1")
+            self.assertTrue(res.handled)
+            self.assertIn("Beli kopi bubuk", res.output)
