@@ -103,7 +103,7 @@ class ChatService:
             out = complete_note_entry(self.config.notes_path, target)
             return QuickActionResult(True, out, "catatan diperbarui")
         if lower == "/ringkas" or _BRIEFING_RE.match(raw):
-            mem_n = len(self.store.list_memories())
+            mem_n = self.store.count_memories() if hasattr(self.store, "count_memories") else len(self.store.list_memories())
             file_n = 0
             out_dir = self.config.outputs_dir
             if out_dir.exists():

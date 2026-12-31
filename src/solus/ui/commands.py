@@ -338,6 +338,8 @@ def handle_slash_command(
         if not arg:
             return CommandResult(handled=True, output=f"Active persona:\n{app.config.load_persona()}")
         saved = app.config.save_persona(arg)
+        if callable(getattr(app.engine, "reset_conversation", None)):
+            app.engine.reset_conversation()
         return CommandResult(handled=True, output=f"Persona updated:\n{saved}")
 
     if cmd == "/model":

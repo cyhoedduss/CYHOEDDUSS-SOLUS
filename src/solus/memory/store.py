@@ -63,6 +63,7 @@ class SolusStore:
             cur.execute("PRAGMA synchronous=NORMAL;")
             cur.execute("PRAGMA temp_store=MEMORY;")
             cur.execute("PRAGMA foreign_keys=ON;")
+            cur.execute("PRAGMA busy_timeout=3000;")
             cur.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS sessions (
@@ -213,6 +214,11 @@ class SolusStore:
                 )
             self._conn.commit()
         return {"id": mid, "content": clean, "tag": clean_tag, "created_at": ts}
+
+    def count_memories(self) -> int:
+        with self._lock:
+            row = self._conn.execute("SELECT COUNT(*) FROM memories").fetchone()
+        return int(row[0]) if row else 0
 
     def list_memories(self, limit: int = 100) -> list[dict[str, Any]]:
         with self._lock:

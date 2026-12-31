@@ -1240,7 +1240,10 @@ async function sendOrStop() {
           }
           const tName = ev.name || 'tool';
           const isDone = ev.state === 'done';
-          let chip = toolStrip.querySelector(`.tool-live-chip[data-tool="${tName}"]`);
+          const safeToolSel = (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
+            ? CSS.escape(tName)
+            : String(tName).replace(/["\\]/g, '\\$&');
+          let chip = toolStrip.querySelector(`.tool-live-chip[data-tool="${safeToolSel}"]`);
           if (!chip) {
             usedTools.add(tName);
             chip = document.createElement('span');
@@ -1311,6 +1314,9 @@ async function sendOrStop() {
           assistantBody.innerHTML = `<span class="err-msg">Error: ${esc(ev.error)}</span>`;
         }
       }
+    }
+    if (!streamDone && outText && getVoicePrefs().voiceMode) {
+      flushTtsStream(outText);
     }
     if (!outText && !assistantBody.querySelector('.err-msg')) {
       assistantBody.textContent = '(tidak ada respons)';

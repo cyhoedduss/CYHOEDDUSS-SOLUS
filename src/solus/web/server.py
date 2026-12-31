@@ -25,6 +25,8 @@ from solus.tools.events import set_file_listener, set_tool_listener
 STATIC_DIR = Path(__file__).parent / "static"
 _STATIC_CACHE: dict[str, tuple[int, str, bytes]] = {}
 _STREAM_CHUNK = 65536
+_MAX_JSON_BYTES = 1 * 1024 * 1024
+_MAX_UPLOAD_JSON_BYTES = 15 * 1024 * 1024
 
 
 class SolusApp:
@@ -83,11 +85,14 @@ class SolusApp:
             return new_settings
 
     def reset_cancel(self) -> threading.Event:
-        self._cancel_event = threading.Event()
-        return self._cancel_event
+        with self._lock:
+            self._cancel_event = threading.Event()
+            return self._cancel_event
 
     def request_cancel(self) -> None:
-        self._cancel_event.set()
+        with self._lock:
+            ev = self._cancel_event
+        ev.set()
         cancel_fn = getattr(self.engine, "cancel_active", None)
         if callable(cancel_fn):
             try:
@@ -166,16 +171,24 @@ def _make_handler(app: SolusApp):
                         break
                     self.wfile.write(chunk)
 
-        def _read_json(self) -> dict[str, Any]:
-            length = int(self.headers.get("Content-Length") or 0)
-            if length <= 0:
-                return {}
+        def _read_json(self, *, max_bytes: int = _MAX_JSON_BYTES) -> tuple[dict[str, Any], int]:
+            raw_len = (self.headers.get("Content-Length") or "0").strip()
+            try:
+                length = int(raw_len)
+            except ValueError:
+                return {}, 400
+            if length < 0:
+                return {}, 400
+            if length == 0:
+                return {}, 0
+            if length > max_bytes:
+                return {}, 413
             body = self.rfile.read(length).decode("utf-8", errors="replace")
             try:
                 data = json.loads(body)
-                return data if isinstance(data, dict) else {}
+                return (data, 0) if isinstance(data, dict) else ({}, 400)
             except json.JSONDecodeError:
-                return {}
+                return {}, 400
 
         def _sse_send(self, event: dict[str, Any]) -> None:
             chunk = f"data: {json.dumps(event, ensure_ascii=False)}\n\n".encode("utf-8")
@@ -305,7 +318,14 @@ def _make_handler(app: SolusApp):
         def do_POST(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path
-            data = self._read_json()
+            limit = _MAX_UPLOAD_JSON_BYTES if path == "/api/upload" else _MAX_JSON_BYTES
+            data, read_err = self._read_json(max_bytes=limit)
+            if read_err == 413:
+                self._send_json({"error": "Ukuran payload melebihi batas."}, 413)
+                return
+            if read_err == 400:
+                self._send_json({"error": "Payload JSON tidak valid."}, 400)
+                return
 
             if path == "/api/sessions":
                 sess = app.store.create_session(str(data.get("title") or "Sesi Baru"))
@@ -517,9 +537,15 @@ def _make_handler(app: SolusApp):
 
             quick = app.chat.maybe_quick_action(text) if ((not image_paths and not text_blocks) or text.startswith("/")) else None
             if quick and quick.handled:
-                app.store.add_message(sid, "user", text)
+                title = session["title"]
+                if title == "Sesi Baru":
+                    short_title = display_text.splitlines()[0][:40]
+                    if short_title:
+                        app.store.rename_session(sid, short_title)
+                        title = short_title
+                app.store.add_message(sid, "user", display_text)
                 app.store.add_message(sid, "assistant", quick.reply)
-                self._sse_send({"type": "session", "session_id": sid, "title": session["title"]})
+                self._sse_send({"type": "session", "session_id": sid, "title": title})
                 self._sse_send({"type": "delta", "text": quick.reply})
                 self._sse_send({"type": "done", "badge": quick.badge, "tok_per_s": 0})
                 return
@@ -531,8 +557,10 @@ def _make_handler(app: SolusApp):
                     next_sid = cmd_res.new_session_id or sid
                     next_sess = app.store.get_session(next_sid) or session
                     reply_text = cmd_res.output or "OK."
-                    app.store.add_message(next_sid, "user", text)
-                    app.store.add_message(next_sid, "assistant", reply_text)
+                    # Jangan mengotori sesi baru yang baru dibuat lewat /new atau /delete all.
+                    if next_sid == sid:
+                        app.store.add_message(next_sid, "user", display_text)
+                        app.store.add_message(next_sid, "assistant", reply_text)
                     self._sse_send({"type": "session", "session_id": next_sid, "title": next_sess["title"]})
                     self._sse_send({"type": "delta", "text": reply_text})
                     self._sse_send({"type": "done", "badge": "perintah", "tok_per_s": 0})

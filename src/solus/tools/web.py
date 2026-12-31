@@ -6,7 +6,7 @@ import html
 import ipaddress
 import json
 import re
-import socket
+import time
 import urllib.parse
 import urllib.request
 from html.parser import HTMLParser
@@ -103,24 +103,28 @@ class _TextExtractor(HTMLParser):
 
 
 def _is_safe_public_url(url: str) -> tuple[bool, str]:
+    """Validasi URL http/https publik berbasis literal IP/host (aman terhadap DNS/VPN Android)."""
     parsed = urllib.parse.urlparse((url or "").strip())
     if parsed.scheme not in ("http", "https"):
         return False, "Hanya URL http/https yang diizinkan."
-    host = (parsed.hostname or "").strip().lower()
-    if not host or host in ("localhost", "127.0.0.1", "0.0.0.0", "::1"):
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return False, "Host URL kosong."
+    if host in ("localhost", "127.0.0.1", "0.0.0.0", "::1") or host.endswith((".localhost", ".local")):
         return False, "Akses ke alamat lokal/privat diblokir."
     try:
         ip = ipaddress.ip_address(host)
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+        if (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_reserved
+            or ip.is_multicast
+            or ip.is_unspecified
+        ):
             return False, "Akses ke IP privat/lokal diblokir."
     except ValueError:
-        try:
-            for info in socket.getaddrinfo(host, None):
-                ip = ipaddress.ip_address(info[4][0])
-                if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
-                    return False, "Host mengarah ke IP privat/lokal."
-        except Exception:
-            pass
+        pass
     return True, ""
 
 
@@ -376,6 +380,16 @@ _JS_PLACEHOLDER_RE = re.compile(
     re.I,
 )
 _MNEMOS_VIEW_RENDER_URL = "http://127.0.0.1:8788/fetch"
+_CHROMIUM_ERROR_RE = re.compile(
+    r"(halaman\s+web\s+tidak\s+tersedia|webpage\s+not\s+available|"
+    r"err_name_not_resolved|err_connection_|err_internet_disconnected|"
+    r"err_timed_out|err_ssl_|net::err_)",
+    re.I,
+)
+
+
+def _looks_chromium_error(text: str) -> bool:
+    return bool(_CHROMIUM_ERROR_RE.search((text or "")[:600]))
 
 
 def _looks_js_placeholder(text: str) -> bool:
@@ -399,18 +413,27 @@ def _fetch_via_mnemos_view(url: str, timeout: int = 13) -> str:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             payload = json.loads(resp.read(256_000).decode("utf-8", errors="replace"))
         if payload.get("ok") and isinstance(payload.get("text"), str):
-            return _strip_boilerplate(payload["text"])
+            cleaned = _strip_boilerplate(payload["text"])
+            if _looks_chromium_error(cleaned):
+                return ""
+            return cleaned
     except Exception:
         return ""
     return ""
 
 
-def fetch_url(url: str, max_chars: int = 3500, timeout: int = 10, *, allow_js_fallback: bool = True) -> str:
-    """Ambil dan ekstrak teks bersih dari URL web publik."""
+def _fetch_url_impl(
+    url: str,
+    max_chars: int = 3500,
+    timeout: int = 10,
+    *,
+    allow_js_fallback: bool = True,
+) -> tuple[str, bool]:
+    """Ambil dan ekstrak teks bersih dari URL web publik beserta flag apakah fallback JS dipakai."""
     clean_url = (url or "").strip()
     ok, reason = _is_safe_public_url(clean_url)
     if not ok:
-        return f"Tidak dapat membuka URL: {reason}"
+        return f"Tidak dapat membuka URL: {reason}", False
     emit_tool_event("fetch_url", "Membaca halaman web...")
     cap = max(500, min(8000, int(max_chars or 3500)))
     tout = max(3, min(15, int(timeout or 10)))
@@ -420,12 +443,14 @@ def fetch_url(url: str, max_chars: int = 3500, timeout: int = 10, *, allow_js_fa
             raw = resp.read(512_000).decode("utf-8", errors="replace")
             ctype = (resp.headers.get("Content-Type") or "").lower()
     except Exception as exc:
-        return f"Gagal membuka URL '{clean_url}': {exc}"
+        return f"Gagal membuka URL '{clean_url}': {exc}", False
 
     is_html = "html" in ctype or "<html" in raw[:500].lower()
     text = _clean_html(raw) if is_html else raw.strip()
     text = _strip_boilerplate(text)
+    used_js = False
     if allow_js_fallback and is_html and _looks_js_placeholder(text):
+        used_js = True
         rendered = _fetch_via_mnemos_view(clean_url)
         if rendered and (len(rendered) > len(text) or not _looks_js_placeholder(rendered)):
             text = rendered
@@ -442,7 +467,19 @@ def fetch_url(url: str, max_chars: int = 3500, timeout: int = 10, *, allow_js_fa
     if links:
         link_lines = "\n".join(f"- {label}: {url}" for label, url in links)
         body = f"{body}\n\nTautan terkait di halaman:\n{link_lines}" if body else f"Tautan terkait di halaman:\n{link_lines}"
-    return f"Isi dari {clean_url}:\n\n{body}" if body else f"Halaman {clean_url} tidak berisi teks yang terbaca."
+    result = f"Isi dari {clean_url}:\n\n{body}" if body else f"Halaman {clean_url} tidak berisi teks yang terbaca."
+    return result, used_js
+
+
+def fetch_url(url: str, max_chars: int = 3500, timeout: int = 10, *, allow_js_fallback: bool = True) -> str:
+    """Ambil dan ekstrak teks bersih dari URL web publik."""
+    result, _used_js = _fetch_url_impl(
+        url,
+        max_chars=max_chars,
+        timeout=timeout,
+        allow_js_fallback=allow_js_fallback,
+    )
+    return result
 
 
 def web_search(query: str, max_results: int = 5) -> str:
@@ -480,10 +517,14 @@ def web_search(query: str, max_results: int = 5) -> str:
     max_attempts = 5
     attempts = 0
     js_used = 0
+    deadline = time.monotonic() + 14.0
     fetched_blocks: list[str] = []
     for title, link, _ in results:
         if len(fetched_blocks) >= fetch_cap or attempts >= max_attempts:
             break
+        if time.monotonic() >= deadline and fetched_blocks:
+            break
+        remaining = max(3, min(6, int(deadline - time.monotonic())))
         if _should_skip_auto_fetch(link):
             continue
         ok, _ = _is_safe_public_url(link)
@@ -491,10 +532,8 @@ def web_search(query: str, max_results: int = 5) -> str:
             continue
         attempts += 1
         allow_js = js_used < 1
-        body = fetch_url(link, max_chars=4500, timeout=6, allow_js_fallback=allow_js)
-        if allow_js and _looks_js_placeholder(body[:300]):
-            pass
-        elif allow_js and len(fetched_blocks) == 0:
+        body, used_js = _fetch_url_impl(link, max_chars=4500, timeout=remaining, allow_js_fallback=allow_js)
+        if used_js:
             js_used += 1
         if not body.startswith("Isi dari "):
             continue

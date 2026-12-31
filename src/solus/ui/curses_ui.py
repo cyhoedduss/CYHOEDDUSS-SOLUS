@@ -638,9 +638,14 @@ def _curses_main(stdscr: Any, app: Any) -> int:
                     )
                     gen_status = f"using {name}"
 
-            def _on_file(path: str) -> None:
-                with gen_lock:
-                    gen_files.append(path)
+            def _on_file(meta: dict[str, Any] | str) -> None:
+                if isinstance(meta, dict):
+                    label = str(meta.get("saved_name") or meta.get("name") or meta.get("path") or "")
+                else:
+                    label = str(meta or "")
+                if label:
+                    with gen_lock:
+                        gen_files.append(label)
 
             set_tool_listener(_on_tool)
             set_file_listener(_on_file)

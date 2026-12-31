@@ -111,6 +111,7 @@ class LiteRTEngine(BaseEngine):
         self.config = config
         self.settings = settings
         self._lock = threading.RLock()
+        self._infer_lock = threading.Lock()
         self._engine: Any = None
         self._loaded_path: str = ""
         self._loaded_backend: str = ""
@@ -123,7 +124,7 @@ class LiteRTEngine(BaseEngine):
         self._inflight_conv: Any = None
         self._busy = 0
         self._idle_unloaded = False
-        self._loading = False
+        self._loading_count = 0
         self._warmed_path = ""
         self._warmed_backend = ""
         self._idle_timer: threading.Timer | None = None
@@ -175,7 +176,9 @@ class LiteRTEngine(BaseEngine):
         return self._sdk_ok
 
     def status(self) -> EngineStatus:
-        if self._loading:
+        with self._lock:
+            is_loading = self._loading_count > 0
+        if is_loading:
             model_path = self._loaded_path or self._resolve_model_path()
             model_name = Path(model_path).stem if model_path else ""
             return EngineStatus(
@@ -230,12 +233,14 @@ class LiteRTEngine(BaseEngine):
             )
 
     def load(self, *, quiet: bool = False) -> EngineStatus:
-        self._loading = True
+        with self._lock:
+            self._loading_count += 1
         try:
             with self._lock:
                 return self._load_locked(quiet=quiet)
         finally:
-            self._loading = False
+            with self._lock:
+                self._loading_count = max(0, self._loading_count - 1)
 
     def _load_locked(self, *, quiet: bool = False) -> EngineStatus:
         if True:
@@ -390,7 +395,12 @@ class LiteRTEngine(BaseEngine):
             for t in tools or []
         )
 
-    def _count_tool(self, func: Callable[..., Any], budget: int) -> Callable[..., Any]:
+    def _count_tool(
+        self,
+        func: Callable[..., Any],
+        budget: int,
+        conv_ref: list[Any] | None = None,
+    ) -> Callable[..., Any]:
         """Hitung hasil tool ke konteks dan potong teks yang terlalu panjang."""
         limit = max(500, budget // 3)
 
@@ -400,7 +410,8 @@ class LiteRTEngine(BaseEngine):
             if isinstance(result, str) and len(result) > limit:
                 result = result[:limit] + " …(dipotong)"
             with self._lock:
-                self._active_conv_chars += len(str(result))
+                if conv_ref is None or (conv_ref[0] is not None and self._active_conv is conv_ref[0]):
+                    self._active_conv_chars += len(str(result))
             return result
 
         return wrapper
@@ -507,7 +518,13 @@ class LiteRTEngine(BaseEngine):
         with self._lock:
             self._busy += 1
             self._cancel_idle_timer()
+        # Serialisasi inferensi native agar satu objek conv C++ tidak diakses paralel.
+        acquired = False
         try:
+            while not acquired:
+                if cancel_check and cancel_check():
+                    return
+                acquired = self._infer_lock.acquire(timeout=0.05)
             yield from self._stream_chat(
                 messages,
                 max_tokens=max_tokens,
@@ -518,6 +535,8 @@ class LiteRTEngine(BaseEngine):
                 session_id=session_id,
             )
         finally:
+            if acquired:
+                self._infer_lock.release()
             with self._lock:
                 self._busy -= 1
                 self._arm_idle_timer()
@@ -601,8 +620,9 @@ class LiteRTEngine(BaseEngine):
             if init_messages:
                 conv_kwargs["messages"] = init_messages
 
+            conv_ref: list[Any] = [None]
             if tools:
-                conv_kwargs["tools"] = [self._count_tool(t, budget) for t in tools]
+                conv_kwargs["tools"] = [self._count_tool(t, budget, conv_ref) for t in tools]
                 conv_kwargs["automatic_tool_calling"] = True
             if has_images:
                 conv_kwargs["visual_token_budget"] = 140
@@ -624,6 +644,7 @@ class LiteRTEngine(BaseEngine):
                     conv = engine.create_conversation(**conv_kwargs)
                 except TypeError:
                     conv = engine.create_conversation()
+            conv_ref[0] = conv
             if conv_sig is not None:
                 with self._lock:
                     self._active_conv = conv

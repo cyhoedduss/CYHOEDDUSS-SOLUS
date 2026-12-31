@@ -75,11 +75,21 @@ def make_file_tools(outputs_dir: Path) -> list[Callable[..., str]]:
             return f"Isi file terlalu besar ({len(encoded)} byte, maks {MAX_BYTES} byte)."
 
         emit_tool_event("create_file", safe_name, "running")
+        tmp_name = ""
         try:
             outputs_dir.mkdir(parents=True, exist_ok=True)
             target = _unique_path(outputs_dir, safe_name)
-            target.write_bytes(encoded)
+            fd, tmp_name = tempfile.mkstemp(prefix=".solus_new_", suffix=".tmp", dir=str(target.parent))
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(encoded)
+            os.replace(tmp_name, target)
+            tmp_name = ""
         except Exception as exc:
+            if tmp_name:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
             emit_tool_event("create_file", safe_name, "done")
             return f"Gagal menyimpan file {safe_name}: {exc}"
 
