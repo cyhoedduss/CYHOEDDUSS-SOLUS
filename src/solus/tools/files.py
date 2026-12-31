@@ -65,7 +65,7 @@ def _unique_path(outputs_dir: Path, filename: str) -> Path:
 
 def make_file_tools(outputs_dir: Path) -> list[Callable[..., str]]:
     def create_file(filename: str, content: str) -> str:
-        """Create a downloadable file (text, code, markdown, csv, json, html, or svg) in the SOLUS workspace."""
+        """Buat file baru (teks, kode, md, csv, json, html, svg) di workspace SOLUS."""
         safe_name = _safe_filename(filename)
         payload = str(content or "")
         encoded = payload.encode("utf-8")
@@ -99,7 +99,7 @@ def make_file_tools(outputs_dir: Path) -> list[Callable[..., str]]:
         return f"File berhasil dibuat dan dikirim ke pengguna: {saved_name} ({len(encoded)} byte). Sertakan keterangan singkat saja."
 
     def list_files() -> str:
-        """List files inside the SOLUS workspace folder (outputs_dir)."""
+        """Lihat daftar semua file di folder workspace SOLUS (outputs_dir)."""
         emit_tool_event("list_files", "workspace", "running")
         try:
             if not outputs_dir.exists():
@@ -121,7 +121,7 @@ def make_file_tools(outputs_dir: Path) -> list[Callable[..., str]]:
         return "File di workspace SOLUS:\n" + "\n".join(lines)
 
     def read_file(filename: str) -> str:
-        """Read a text file inside the SOLUS workspace folder."""
+        """Baca isi file teks di dalam folder workspace SOLUS."""
         emit_tool_event("read_file", str(filename or "")[:40], "running")
         target, err = _resolve_existing_file(outputs_dir, filename)
         if err or target is None:
@@ -138,7 +138,7 @@ def make_file_tools(outputs_dir: Path) -> list[Callable[..., str]]:
         return f"Isi {target.name}:\n{content}"
 
     def edit_file(filename: str, old_text: str, new_text: str) -> str:
-        """Replace exact old_text with new_text in an existing file inside the SOLUS workspace."""
+        """Ganti old_text yang persis sama dengan new_text di file workspace SOLUS."""
         emit_tool_event("edit_file", str(filename or "")[:40], "running")
         target, err = _resolve_existing_file(outputs_dir, filename)
         if err or target is None:
@@ -157,7 +157,7 @@ def make_file_tools(outputs_dir: Path) -> list[Callable[..., str]]:
         count = content.count(needle)
         if count == 0:
             emit_tool_event("edit_file", target.name, "done")
-            return f"Teks lama tidak ditemukan di {target.name}."
+            return f"Teks lama tidak ditemukan di {target.name}. Panggil read_file dulu untuk menyalin teks persisnya."
         if count > 1:
             emit_tool_event("edit_file", target.name, "done")
             return f"Teks lama cocok {count} kali di {target.name}; sertakan konteks lebih spesifik."
@@ -182,7 +182,7 @@ def make_file_tools(outputs_dir: Path) -> list[Callable[..., str]]:
         return f"File {target.name} berhasil diperbarui ({len(encoded)} byte)."
 
     def delete_file(filename: str) -> str:
-        """Delete a file strictly inside the SOLUS workspace folder."""
+        """Hapus file di dalam folder workspace SOLUS."""
         emit_tool_event("delete_file", str(filename or "")[:40], "running")
         target, err = _resolve_existing_file(outputs_dir, filename)
         if err or target is None:

@@ -25,8 +25,24 @@ def format_date_context(now: datetime | None = None) -> str:
     return f"Tanggal lokal: {today_s}{tz_part}. Besok: {tmr_s}."
 
 
+def format_time_context(now: datetime | None = None) -> str:
+    """Compact live local date+time line (kemarin/hari ini/besok/lusa) for the current user turn."""
+    ref = now if now is not None else datetime.now().astimezone()
+    yst = ref - timedelta(days=1)
+    tmr = ref + timedelta(days=1)
+    day2 = ref + timedelta(days=2)
+    tz_name = ref.tzname() or ""
+    tz_part = f" {tz_name}" if tz_name else ""
+    def _short(dt: datetime) -> str:
+        return f"{dt.day} {_MONTHS[dt.month][:3]}"
+    return (
+        f"Waktu saat ini: {_DAYS[ref.weekday()][:3]}, {_short(ref)} {ref.year} {ref.strftime('%H:%M')}{tz_part} "
+        f"(Kemarin: {_short(yst)}, Besok: {_short(tmr)}, Lusa: {_short(day2)})."
+    )
+
+
 def get_current_time() -> str:
-    """Get the user's current local date, day of week, time, and timezone."""
+    """Ambil tanggal, hari, jam, dan zona waktu lokal pengguna saat ini."""
     emit_tool_event("get_current_time", "Mengecek waktu lokal...")
     now = datetime.now().astimezone()
     day_name = _DAYS[now.weekday()]

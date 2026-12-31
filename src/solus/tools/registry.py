@@ -40,6 +40,57 @@ def get_default_tools(
     return tools
 
 
+def select_tools_for_message(
+    user_text: str,
+    store: Any = None,
+    outputs_dir: Path | None = None,
+    notes_path: Path | None = None,
+) -> tuple[list[ToolFn], set[str]]:
+    """Pilih subset tool paling relevan berdasarkan niat pesan untuk menghemat konteks Gemma."""
+    from solus.chat.intents import detect_tool_groups
+
+    groups = detect_tool_groups(user_text)
+    if not groups:
+        all_groups = {"notes", "files", "web", "memory", "device"}
+        return get_default_tools(store=store, outputs_dir=outputs_dir, notes_path=notes_path), all_groups
+
+    selected: list[ToolFn] = []
+    seen: set[str] = set()
+
+    def _add(fn: ToolFn) -> None:
+        name = getattr(fn, "__name__", "")
+        if name and name not in seen:
+            seen.add(name)
+            selected.append(fn)
+
+    if "device" in groups or "notes" in groups:
+        if "get_current_time" in _TOOLS:
+            _add(_TOOLS["get_current_time"])
+    if "device" in groups and "device_status" in _TOOLS:
+        _add(_TOOLS["device_status"])
+    if "web" in groups:
+        for key in ("web_search", "fetch_url"):
+            if key in _TOOLS:
+                _add(_TOOLS[key])
+    if store is not None and ("memory" in groups or "web" in groups):
+        mem_tools = {getattr(t, "__name__", ""): t for t in make_memory_tools(store)}
+        if "memory" in groups and "save_memory" in mem_tools:
+            _add(mem_tools["save_memory"])
+        if "search_memories" in mem_tools:
+            _add(mem_tools["search_memories"])
+    if outputs_dir is not None and "files" in groups:
+        for fn in make_file_tools(Path(outputs_dir)):
+            _add(fn)
+    if notes_path is not None and "notes" in groups:
+        for fn in make_note_tools(Path(notes_path)):
+            _add(fn)
+
+    if not selected:
+        all_groups = {"notes", "files", "web", "memory", "device"}
+        return get_default_tools(store=store, outputs_dir=outputs_dir, notes_path=notes_path), all_groups
+    return selected, groups
+
+
 def available_tools(
     include_memory: bool = True,
     include_files: bool = True,

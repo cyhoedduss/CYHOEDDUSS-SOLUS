@@ -146,5 +146,57 @@ class TestTools(unittest.TestCase):
             self.assertIn("berhasil dihapus", delete_file("catatan_kerja.md"))
             self.assertIn("kosong", list_files())
 
+    def test_web_meta_jsonld_and_links_extraction(self):
+        from solus.tools.clock import format_time_context
+        from solus.tools.web import _extract_links, _extract_structured_summary
+        from datetime import datetime
+
+        html_doc = (
+            '<html><head>'
+            '<meta name="description" content="Prakiraan cuaca resmi untuk wilayah Kota Singkawang.">'
+            '<script type="application/ld+json">{"headline":"Cuaca Singkawang","datePublished":"2026-12-31"}</script>'
+            '</head><body><main>'
+            '<a href="/cuaca/singkawang-tengah">Singkawang Tengah</a>'
+            '<a href="#skip">Lompat</a>'
+            '</main></body></html>'
+        )
+        summary = _extract_structured_summary(html_doc)
+        self.assertIn("Prakiraan cuaca resmi", summary)
+        self.assertIn("Cuaca Singkawang", summary)
+        links = _extract_links(html_doc, "https://example.com/cuaca")
+        self.assertEqual(links, [("Singkawang Tengah", "https://example.com/cuaca/singkawang-tengah")])
+        tctx = format_time_context(datetime(2026, 12, 31, 21, 0).astimezone())
+        self.assertIn("Kemarin:", tctx)
+        self.assertIn("Besok:", tctx)
+        self.assertIn("Lusa:", tctx)
+
+    def test_mnemos_view_js_fallback(self):
+        from unittest import mock
+        import io
+        import json
+        from solus.tools.web import _looks_js_placeholder, fetch_url
+
+        self.assertTrue(_looks_js_placeholder("Memuat data prakiraan cuaca BMKG..."))
+        self.assertFalse(_looks_js_placeholder("Suhu hari ini 31 C, kelembapan 78 persen, angin 12 km/jam dari barat daya. " * 4))
+
+        class _FakeResp(io.BytesIO):
+            def __init__(self, body: bytes, ctype: str = "text/html; charset=utf-8"):
+                super().__init__(body)
+                self.headers = {"Content-Type": ctype}
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        def _fake_urlopen(req, timeout=10):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if url.startswith("http://127.0.0.1:8788/fetch"):
+                data = json.dumps({"ok": True, "text": "Singkawang Tengah: 29 C, Cerah Berawan, Kelembapan 80%"}).encode()
+                return _FakeResp(data, "application/json")
+            return _FakeResp(b"<html><body><p>Memuat data prakiraan cuaca BMKG...</p></body></html>")
+
+        with mock.patch("solus.tools.web._is_safe_public_url", return_value=(True, "")),              mock.patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+            out = fetch_url("https://stamet-singkawang.bmkg.go.id/")
+        self.assertIn("29 C", out)
+        self.assertIn("Cerah Berawan", out)
+
 if __name__ == "__main__":
     unittest.main()

@@ -68,7 +68,7 @@ def _read_battery_summary() -> str:
 
 
 def device_status() -> str:
-    """Check the phone's available storage, RAM memory, and battery status."""
+    """Cek status baterai, sisa RAM, dan ruang penyimpanan ponsel."""
     emit_tool_event("device_status", "Mengecek status perangkat...")
     lines = [x for x in (_read_battery_summary(), _read_ram_summary(), _read_storage_summary()) if x]
     if not lines:

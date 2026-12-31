@@ -515,8 +515,8 @@ def _make_handler(app: SolusApp):
             self.send_header("Connection", "close")
             self.end_headers()
 
-            quick = app.chat.maybe_quick_action(text)
-            if quick.handled:
+            quick = app.chat.maybe_quick_action(text) if ((not image_paths and not text_blocks) or text.startswith("/")) else None
+            if quick and quick.handled:
                 app.store.add_message(sid, "user", text)
                 app.store.add_message(sid, "assistant", quick.reply)
                 self._sse_send({"type": "session", "session_id": sid, "title": session["title"]})
@@ -527,7 +527,7 @@ def _make_handler(app: SolusApp):
                 from solus.ui.commands import handle_slash_command
 
                 cmd_res = handle_slash_command(text, app, sid, color=False)
-                if cmd_res.handled:
+                if cmd_res.handled and cmd_res.prompt_override is None:
                     next_sid = cmd_res.new_session_id or sid
                     next_sess = app.store.get_session(next_sid) or session
                     reply_text = cmd_res.output or "OK."
@@ -593,7 +593,7 @@ def _make_handler(app: SolusApp):
                 elapsed = max(0.05, time.perf_counter() - (first_delta_t if first_delta_t is not None else started))
                 badge = f"{len(recalled)} memori dipakai" if recalled else ""
                 if not cancel_ev.is_set():
-                    _safe_sse({"type": "done", "tok_per_s": round(tokens_est / elapsed, 2), "badge": badge})
+                    _safe_sse({"type": "done", "tok_per_s": round(tokens_est / elapsed, 2) if elapsed > 0.2 else 0, "badge": badge})
             except (BrokenPipeError, ConnectionResetError, OSError):
                 app.request_cancel()
                 return

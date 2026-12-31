@@ -10,7 +10,7 @@ from solus.tools.events import emit_tool_event
 
 def make_memory_tools(store: SolusStore) -> list[Callable[..., str]]:
     def save_memory(content: str, tag: str = "umum") -> str:
-        """Save an important fact or user preference to SOLUS long-term memory."""
+        """Simpan fakta atau preferensi permanen tentang pengguna ke memori jangka panjang (bukan catatan harian)."""
         clean = (content or "").strip()
         if not clean:
             return "Isi memori tidak boleh kosong."
@@ -19,7 +19,7 @@ def make_memory_tools(store: SolusStore) -> list[Callable[..., str]]:
         return f"Tersimpan di memori (tag: {mem['tag']}): {mem['content']}"
 
     def search_memories(query: str) -> str:
-        """Search SOLUS long-term memory for previously saved facts or preferences."""
+        """Cari fakta atau preferensi pengguna yang pernah disimpan di memori jangka panjang."""
         q = (query or "").strip()
         if not q:
             return "Kata kunci pencarian memori tidak boleh kosong."

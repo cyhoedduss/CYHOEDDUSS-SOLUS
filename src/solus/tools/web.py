@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import ipaddress
+import json
 import re
 import socket
 import urllib.parse
@@ -35,6 +36,8 @@ _SKIP_TAGS = {
 
 _BLOCK_TAGS = {"p", "br", "div", "li", "h1", "h2", "h3", "h4", "tr", "section"}
 
+_CLIMATE_DOMAINS = ("climate-data.org", "weatherspark.com", "weather-atlas.com", "climatestotravel.com")
+
 _SKIP_FETCH_DOMAINS = (
     "youtube.com",
     "youtu.be",
@@ -65,11 +68,11 @@ _QUERY_STOPWORDS = frozenset(
 )
 
 _FRESH_DAY_RE = re.compile(
-    r"\b(hari ini|sekarang|malam ini|pagi ini|siang ini|sore ini|terbaru|tadi|breaking)\b",
+    r"\b(hari ini|sekarang|malam ini|pagi ini|siang ini|sore ini|tadi|breaking)\b",
     re.I,
 )
 _FRESH_WEEK_RE = re.compile(
-    r"\b(minggu ini|pekan ini|seminggu terakhir|7 hari terakhir)\b",
+    r"\b(terbaru|terkini|update|rilis|minggu ini|pekan ini|seminggu terakhir|7 hari terakhir)\b",
     re.I,
 )
 _FRESH_MONTH_RE = re.compile(r"\b(bulan ini|sebulan terakhir)\b", re.I)
@@ -137,6 +140,16 @@ def _infer_ddg_freshness(query: str) -> str:
     if _FRESH_MONTH_RE.search(q):
         return "m"
     return ""
+
+
+def _freshness_chain(initial: str) -> list[str]:
+    if initial == "d":
+        return ["d", "w", ""]
+    if initial == "w":
+        return ["w", "m", ""]
+    if initial == "m":
+        return ["m", ""]
+    return [""]
 
 
 def _query_keywords(query: str) -> list[str]:
@@ -277,8 +290,123 @@ def _fetch_ddg_results(query: str, limit: int, freshness: str) -> list[tuple[str
     return results
 
 
-def fetch_url(url: str, max_chars: int = 3500, timeout: int = 10) -> str:
-    """Fetch and extract clean readable text from a public web URL."""
+
+def _extract_structured_summary(raw_html: str) -> str:
+    """Ekstrak ringkasan dari meta description/og:description dan JSON-LD (berguna untuk situs JS)."""
+    parts: list[str] = []
+    seen: set[str] = set()
+
+    def _add(val: str) -> None:
+        clean = re.sub(r"\s+", " ", html.unescape(str(val or ""))).strip()
+        if len(clean) < 15 or clean.lower() in seen:
+            return
+        seen.add(clean.lower())
+        parts.append(clean[:320])
+
+    for pat in (
+        r'<meta[^>]+(?:name=["\']description["\']|property=["\']og:description["\'])[^>]+content=["\']([^"\']+)["\']',
+        r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:name=["\']description["\']|property=["\']og:description["\'])',
+    ):
+        for m in re.findall(pat, raw_html, flags=re.I):
+            _add(m)
+
+    for blob in re.findall(r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', raw_html, flags=re.S | re.I)[:4]:
+        try:
+            data = json.loads(blob.strip())
+        except Exception:
+            continue
+        items = data if isinstance(data, list) else [data]
+        for obj in items:
+            if not isinstance(obj, dict):
+                continue
+            graph = obj.get("@graph")
+            sub = graph if isinstance(graph, list) else [obj]
+            for node in sub[:5]:
+                if not isinstance(node, dict):
+                    continue
+                bits: list[str] = []
+                for k in ("headline", "name", "datePublished", "dateModified", "description"):
+                    v = node.get(k)
+                    if isinstance(v, str) and v.strip():
+                        bits.append(v.strip()[:200])
+                if bits:
+                    _add(" — ".join(bits))
+    if not parts:
+        return ""
+    return "Ringkasan metadata:\n" + "\n".join(f"- {p}" for p in parts[:4])
+
+
+def _extract_links(raw_html: str, base_url: str, max_links: int = 8) -> list[tuple[str, str]]:
+    """Ekstrak tautan detail penting dari HTML agar model bisa lanjut membuka halaman spesifik."""
+    scope = raw_html
+    for pat in (r"<main\b[^>]*>(.*?)</main>", r"<article\b[^>]*>(.*?)</article>"):
+        m = re.search(pat, raw_html, flags=re.S | re.I)
+        if m and len(m.group(1)) >= 200:
+            scope = m.group(1)
+            break
+    links: list[tuple[str, str]] = []
+    seen_urls: set[str] = {base_url.rstrip("/")}
+    for href, inner in re.findall(r'<a[^>]+href=["\']([^"\']+)["\'][^>]*>(.*?)</a>', scope, flags=re.S | re.I):
+        href = html.unescape(href).strip()
+        if not href or href.startswith(("#", "javascript:", "mailto:", "tel:")):
+            continue
+        label = re.sub(r"<[^>]+>", " ", inner)
+        label = re.sub(r"\s+", " ", html.unescape(label)).strip()
+        if len(label) < 4 or len(label) > 90:
+            continue
+        if _BOILERPLATE_RE.search(label):
+            continue
+        full = urllib.parse.urljoin(base_url, href)
+        parsed = urllib.parse.urlparse(full)
+        if parsed.scheme not in ("http", "https") or _should_skip_auto_fetch(full):
+            continue
+        key = full.rstrip("/")
+        if key in seen_urls:
+            continue
+        seen_urls.add(key)
+        links.append((label, full))
+        if len(links) >= max_links:
+            break
+    return links
+
+
+_JS_PLACEHOLDER_RE = re.compile(
+    r"(memuat\s+data|sedang\s+memuat|loading\s*\.{2,}|enable\s+javascript|please\s+enable\s+javascript|"
+    r"javascript\s+is\s+required|mohon\s+tunggu|noscript)",
+    re.I,
+)
+_MNEMOS_VIEW_RENDER_URL = "http://127.0.0.1:8788/fetch"
+
+
+def _looks_js_placeholder(text: str) -> bool:
+    """Deteksi apakah hasil HTML mentah tampak seperti kerangka JS/SPA atau daftar menu tanpa data."""
+    clean = (text or "").strip()
+    if len(clean) < 180:
+        return True
+    if _JS_PLACEHOLDER_RE.search(clean):
+        return True
+    # Halaman menu/indeks SPA pendek tanpa angka/data fakta (mis. hanya daftar kecamatan BMKG)
+    if len(clean) < 900 and not re.search(r"\d", clean):
+        return True
+    return False
+
+
+def _fetch_via_mnemos_view(url: str, timeout: int = 13) -> str:
+    """Minta teks hasil render JS dari MNEMOS View lokal (127.0.0.1:8788). Gagal senyap bila tidak aktif."""
+    try:
+        endpoint = _MNEMOS_VIEW_RENDER_URL + "?" + urllib.parse.urlencode({"url": url})
+        req = urllib.request.Request(endpoint, headers={"Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = json.loads(resp.read(256_000).decode("utf-8", errors="replace"))
+        if payload.get("ok") and isinstance(payload.get("text"), str):
+            return _strip_boilerplate(payload["text"])
+    except Exception:
+        return ""
+    return ""
+
+
+def fetch_url(url: str, max_chars: int = 3500, timeout: int = 10, *, allow_js_fallback: bool = True) -> str:
+    """Ambil dan ekstrak teks bersih dari URL web publik."""
     clean_url = (url or "").strip()
     ok, reason = _is_safe_public_url(clean_url)
     if not ok:
@@ -294,26 +422,47 @@ def fetch_url(url: str, max_chars: int = 3500, timeout: int = 10) -> str:
     except Exception as exc:
         return f"Gagal membuka URL '{clean_url}': {exc}"
 
-    text = _clean_html(raw) if "html" in ctype or "<html" in raw[:500].lower() else raw.strip()
+    is_html = "html" in ctype or "<html" in raw[:500].lower()
+    text = _clean_html(raw) if is_html else raw.strip()
     text = _strip_boilerplate(text)
-    if len(text) > cap:
-        text = text[:cap].rstrip() + "\n...(dipotong)"
-    return f"Isi dari {clean_url}:\n\n{text}" if text else f"Halaman {clean_url} tidak berisi teks yang terbaca."
+    if allow_js_fallback and is_html and _looks_js_placeholder(text):
+        rendered = _fetch_via_mnemos_view(clean_url)
+        if rendered and (len(rendered) > len(text) or not _looks_js_placeholder(rendered)):
+            text = rendered
+    meta_summary = _extract_structured_summary(raw) if is_html else ""
+    links = _extract_links(raw, clean_url, max_links=8) if is_html else []
+    blocks: list[str] = []
+    if meta_summary:
+        blocks.append(meta_summary)
+    if text:
+        blocks.append(text)
+    body = "\n\n".join(blocks).strip()
+    if len(body) > cap:
+        body = body[:cap].rstrip() + "\n...(dipotong)"
+    if links:
+        link_lines = "\n".join(f"- {label}: {url}" for label, url in links)
+        body = f"{body}\n\nTautan terkait di halaman:\n{link_lines}" if body else f"Tautan terkait di halaman:\n{link_lines}"
+    return f"Isi dari {clean_url}:\n\n{body}" if body else f"Halaman {clean_url} tidak berisi teks yang terbaca."
 
 
 def web_search(query: str, max_results: int = 5) -> str:
-    """Search the web via DuckDuckGo and automatically read top results with fetch_url."""
+    """Cari info terkini di web lewat DuckDuckGo dan otomatis baca halaman teratas."""
     q = (query or "").strip()
     if not q:
         return "Kata kunci pencarian tidak boleh kosong."
     limit = max(1, min(8, int(max_results or 5)))
     freshness = _infer_ddg_freshness(q)
+    is_weather = "cuaca" in q.lower()
     emit_tool_event("web_search", f'Mencari di web: "{q[:36]}"...')
+    results: list[tuple[str, str, str]] = []
     try:
-        results = _fetch_ddg_results(q, limit=limit, freshness=freshness)
-        if not results and freshness:
-            freshness = ""
-            results = _fetch_ddg_results(q, limit=limit, freshness="")
+        for df in _freshness_chain(freshness):
+            cand = _fetch_ddg_results(q, limit=limit, freshness=df)
+            if is_weather:  # halaman iklim bukan prakiraan
+                cand = [r for r in cand if not any(d in r[1] for d in _CLIMATE_DOMAINS)]
+            if cand:
+                results = cand
+                break
     except Exception as exc:
         return f"Pencarian web gagal (cek koneksi internet): {exc}"
 
@@ -330,6 +479,7 @@ def web_search(query: str, max_results: int = 5) -> str:
     fetch_cap = 2
     max_attempts = 5
     attempts = 0
+    js_used = 0
     fetched_blocks: list[str] = []
     for title, link, _ in results:
         if len(fetched_blocks) >= fetch_cap or attempts >= max_attempts:
@@ -340,12 +490,17 @@ def web_search(query: str, max_results: int = 5) -> str:
         if not ok:
             continue
         attempts += 1
-        body = fetch_url(link, max_chars=4500, timeout=6)
+        allow_js = js_used < 1
+        body = fetch_url(link, max_chars=4500, timeout=6, allow_js_fallback=allow_js)
+        if allow_js and _looks_js_placeholder(body[:300]):
+            pass
+        elif allow_js and len(fetched_blocks) == 0:
+            js_used += 1
         if not body.startswith("Isi dari "):
             continue
         prefix = f"Isi dari {link}:\n\n"
         raw_text = body[len(prefix) :] if body.startswith(prefix) else body
-        excerpt = _select_relevant_excerpt(raw_text, q, max_chars=1100)
+        excerpt = _select_relevant_excerpt(raw_text, q, max_chars=1300)
         if len(excerpt) < 120:
             continue
         fetched_blocks.append(f"[{title}]\nIsi dari {link}:\n\n{excerpt}")

@@ -35,6 +35,7 @@ COMMAND_SPECS: tuple[tuple[str, str, str, str], ...] = (
     ("Model & Tools", "/model", "/model [num|name]", "List or switch .litertlm models"),
     ("Model & Tools", "/backend", "/backend <gpu|cpu>", "Switch backend and reload model"),
     ("Model & Tools", "/file", "/file <path> [ask]", "Attach a text file or image"),
+    ("Model & Tools", "/cari", "/cari <query>", "Search the web and summarize"),
     ("Model & Tools", "/storage", "/storage [file]", "List workspace files or read a file"),
     ("Model & Tools", "/vision", "/vision [on|off]", "Toggle image vision mode"),
     ("Model & Tools", "/tool", "/tool [on|off]", "Toggle native tool calling"),
@@ -320,6 +321,11 @@ def handle_slash_command(
         qa = app.chat.maybe_quick_action(raw)
         if qa.handled:
             return CommandResult(handled=True, output=qa.reply)
+
+    if cmd == "/cari":
+        if not arg:
+            return CommandResult(handled=True, output="Usage: /cari <query>")
+        return CommandResult(handled=True, prompt_override=text, display_override=text)
 
     if cmd == "/storage":
         from solus.tools.files import make_file_tools

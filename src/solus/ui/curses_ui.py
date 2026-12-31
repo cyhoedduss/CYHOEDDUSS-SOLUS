@@ -646,13 +646,13 @@ def _curses_main(stdscr: Any, app: Any) -> int:
             set_file_listener(_on_file)
             try:
                 with _silence_worker_logs():
-                    gen = app.chat.stream_reply(
+                    gen = app.chat.stream_turn(
                         session_id,
                         prompt,
                         images=images,
                         display_text=display_text,
-                        stop_event=gen_stop,
-                    )
+                        cancel_check=gen_stop.is_set,
+                    )[1]
                     for piece in gen:
                         if gen_stop.is_set():
                             break

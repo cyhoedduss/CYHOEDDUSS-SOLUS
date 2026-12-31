@@ -84,7 +84,9 @@ class TestMemoryAndChat(unittest.TestCase):
             msgs_on, _ = svc_on.build_messages(sess["id"], "berita hari ini")
             sys_on = msgs_on[0]["content"]
             self.assertIn("Tanggal lokal:", sys_on)
-            self.assertIn("Aturan tool web:", sys_on)
+            self.assertIn("Aturan kerja saat menerima permintaan:", sys_on)
+            self.assertIn("Waktu saat ini:", msgs_on[-1]["content"])
+            self.assertIn("Besok:", msgs_on[-1]["content"])
             store.close()
 
     def test_store_list_messages_pagination(self):

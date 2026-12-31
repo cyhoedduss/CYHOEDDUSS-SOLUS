@@ -419,28 +419,28 @@ def make_note_tools(notes_path: Path) -> list[Callable[..., str]]:
     """Create LiteRT-LM friendly note tools backed by a single living Markdown file."""
 
     def read_notes(date_filter: str = "") -> str:
-        """Read active daily notes with live countdowns. Accepts '', 'hari ini', 'kemarin', 'besok', YYYY-MM-DD, note number, or keyword."""
+        """Baca catatan harian aktif beserta hitung mundur. Filter: '', 'hari ini', 'kemarin', 'besok', YYYY-MM-DD, nomor, atau kata kunci."""
         emit_tool_event("read_notes", date_filter or "semua", "running")
         out = format_notes_output(notes_path, date_filter)
         emit_tool_event("read_notes", date_filter or "semua", "done")
         return out
 
     def add_note(text: str) -> str:
-        """Immediately save a new note to catatan.md without asking follow-up questions. Auto-detects relative dates like '3 hari lagi' or 'besok'."""
+        """Langsung simpan catatan/tugas harian baru ke catatan.md tanpa bertanya balik. Otomatis deteksi tanggal seperti 'besok' atau '3 hari lagi'."""
         emit_tool_event("add_note", text[:40], "running")
         out = add_note_entry(notes_path, text)
         emit_tool_event("add_note", text[:40], "done")
         return out
 
     def edit_note(target: str, new_text: str) -> str:
-        """Edit an existing note by its number or unique keyword while keeping the original creation date."""
+        """Ubah isi catatan harian yang ada berdasarkan nomor atau kata kunci unik."""
         emit_tool_event("edit_note", target, "running")
         out = edit_note_entry(notes_path, target, new_text)
         emit_tool_event("edit_note", target, "done")
         return out
 
     def complete_note(target: str) -> str:
-        """Mark note(s) done and delete them from catatan.md by number, unique keyword, 'hari ini', 'kemarin', 'besok', or 'YYYY-MM-DD'."""
+        """Tandai selesai dan hapus catatan dari catatan.md berdasarkan nomor, kata kunci, 'hari ini', 'kemarin', 'besok', atau 'YYYY-MM-DD'."""
         emit_tool_event("complete_note", target, "running")
         out = complete_note_entry(notes_path, target)
         emit_tool_event("complete_note", target, "done")

@@ -8,35 +8,26 @@ from dataclasses import dataclass
 from typing import Callable, Iterator
 
 from solus.config import RuntimeSettings, SolusConfig
+from solus.chat import intents
 from solus.engine.base import VISION_IGNORED_NOTE, BaseEngine
 from solus.memory.store import SolusStore
-from solus.tools import get_default_tools
-from solus.tools.clock import format_date_context
+from solus.tools import get_default_tools, web_search
+from solus.tools.clock import format_date_context, format_time_context
 from solus.tools.notes import add_note_entry, build_daily_briefing, complete_note_entry, format_notes_output
 from solus.tools.files import ALLOWED_EXTS as _WORKSPACE_EXTS
 
-_TOOL_WEB_GUIDANCE = (
-    "Aturan tool web:\n"
-    "- Tanggal hari ini & besok sudah tersedia di atas; jangan panggil get_current_time kecuali pengguna menanyakan jam/pukul sekarang.\n"
-    "- Untuk berita, jadwal, cuaca, harga, atau info terkini, wajib panggil web_search dulu.\n"
-    "- Jika pengguna tidak menyebut kota, gunakan lokasi dari memori relevan pengguna.\n"
-    "- Ubah 'hari ini'/'besok' menjadi tanggal absolut di query pencarian.\n"
-    "- Jika isi web_search belum cukup, panggil fetch_url ke URL lain dari hasil.\n"
-    "- Jawab hanya dari isi halaman yang terbaca dan sebutkan tanggal/sumbernya."
-)
-
-_TOOL_NOTES_GUIDANCE = (
-    "Aturan tool catatan harian (catatan.md):\n"
-    "- Untuk 'buat/tambah catatan ...', LANGSUNG panggil add_note tanpa bertanya detail tambahan (merek/harga/waktu).\n"
-    "- Setiap kali diminta melihat/menanyakan catatan (semua/'hari ini'/'kemarin'/'besok'/'N hari lagi'/'N hari kedepan'), WAJIB panggil read_notes terbaru—jangan menyalin daftar lama dari chat.\n"
-    "- Untuk mengedit catatan, panggil edit_note dengan nomor atau kata kunci.\n"
-    "- Untuk menghapus/selesai (nomor, kata kunci, 'hari ini', 'kemarin', atau 'besok'), panggil complete_note.\n"
-    "- Sampaikan isi hasil tool singkat dan apa adanya tanpa mengulang angka tanggal."
-)
-
-_TOOL_FILES_GUIDANCE = (
-    "Aturan tool file workspace SOLUS:\n"
-    "- Gunakan list_files, read_file, edit_file, delete_file, dan create_file hanya untuk file di dalam workspace SOLUS."
+_TOOL_GUIDE = (
+    "Aturan kerja saat menerima permintaan:\n"
+    "- Info terbaru/real-time apa pun topiknya (cuaca, berita, olahraga, teknologi, skor, jadwal, harga, kurs): panggil web_search dulu dengan kata kunci pendek (3-5 kata inti). "
+    "Jika pengguna tidak menyebut lokasi/kota, LANGSUNG masukkan kota dari Catatan latar ke dalam query web_search—jangan pernah meminta pengguna menyebutkan kota lagi. "
+    "Jika hasil kosong/kurang atau halaman hanya berisi menu/daftar tautan, ulangi web_search lebih singkat atau ikuti tautan terkait memakai fetch_url—jangan menyuruh pengguna membuka situsnya sendiri.\n"
+    "- Fakta atau preferensi permanen tentang pengguna: simpan dengan save_memory, cari dengan search_memories.\n"
+    "- Tugas, agenda, atau daftar harian (catatan.md): LANGSUNG panggil add_note (jangan tanya detail tambahan), "
+    "read_notes (jangan salin daftar lama dari chat), edit_note, atau complete_note.\n"
+    "- File dokumen/kode di workspace SOLUS: pakai list_files, read_file (wajib sebelum edit_file bila belum yakin isi persisnya), "
+    "create_file, edit_file, atau delete_file. Sebut nama file persis seperti hasil tool.\n"
+    "- Waktu saat ini & tanggal besok sudah tertera di atas pesan pengguna; jangan panggil get_current_time atau menanyakan tanggal besok. Baterai/RAM/penyimpanan: device_status.\n"
+    "- Salin tanggal, bulan, jam, angka, dan nama file persis dari hasil tool dan konteks lokal (jangan diubah/dikarang). Ringkas bagian yang relevan saja dalam 2-4 kalimat."
 )
 
 _LOCATION_HINT_RE = re.compile(
@@ -129,6 +120,56 @@ class ChatService:
             return QuickActionResult(True, out, "ringkasan hari ini")
         return QuickActionResult(False)
 
+    def _web_prompt(self, kind: str, query: str) -> tuple[str, str]:
+        """Cari di web lewat Python. Kembalikan (balasan_langsung, prompt_model)."""
+        if not query:
+            return "Mau cari apa? Contoh: /cari harga emas hari ini", ""
+        asked = query
+        if kind == "weather" and not re.search(r"\bdi\s+\w", query, re.I):
+            place = intents.place_from_memories(
+                self.store.search_memories(_LOCATION_MEMORY_QUERY, limit=4)
+            )
+            if not place:
+                return "Kota mana, Partner? Contoh: cuaca hari ini di Medan", ""
+        else:
+            place = ""
+        rule = ""
+        if kind == "weather":
+            place = place or re.split(r"\bdi\s+", query, maxsplit=1, flags=re.I)[-1]
+            place = re.sub(rf"^(?:kota|kabupaten)\s+|\s+(?:{intents._TIME})\b.*$", "", place.strip(" ?.!"), flags=re.I)
+            low = asked.lower()
+            day = "lusa" if "lusa" in low else "besok" if "besok" in low else "hari ini"
+            query = f"prakiraan cuaca {place} {day} BMKG"
+            rule = (
+                f" Pakai hanya prakiraan harian untuk {place}. Rata-rata bulanan, data iklim, atau cuaca kota lain "
+                f"bukan jawaban: bila hanya itu yang ada, katakan prakiraan untuk {place} tidak ditemukan."
+            )
+            result = web_search(query, max_results=5)
+            if (
+                result.startswith("Tidak ditemukan hasil")
+                or "gagal dibaca otomatis" in result
+            ):
+                alt_result = web_search(f"cuaca {place} {day}", max_results=5)
+                if not alt_result.startswith(("Pencarian web gagal", "Tidak ditemukan hasil")):
+                    result = alt_result
+        elif kind == "news":
+            result = web_search(intents.add_date(query), max_results=4)
+            if result.startswith("Tidak ditemukan hasil"):
+                alt_result = web_search(query, max_results=4)
+                if not alt_result.startswith(("Pencarian web gagal", "Tidak ditemukan hasil")):
+                    result = alt_result
+        else:
+            result = web_search(query, max_results=4)
+        if result.startswith(("Pencarian web gagal", "Tidak ditemukan hasil")):
+            return result, ""
+        prompt = (
+            f"{format_date_context()}\nHasil pencarian web:\n---\n{result[:3000]}\n---\n"
+            f"Pertanyaan: {asked}\n"
+            "Jawab singkat hanya dari hasil di atas, sebutkan sumber dan tanggalnya. "
+            "Jika jawabannya tidak ada di hasil, katakan tidak ditemukan." + rule
+        )
+        return "", prompt
+
     def build_messages(
         self,
         session_id: str,
@@ -139,9 +180,7 @@ class ChatService:
         persona = self.config.load_persona()
         system_parts = [persona, format_date_context()]
         if self.settings.tools_enabled:
-            system_parts.append(_TOOL_WEB_GUIDANCE)
-            system_parts.append(_TOOL_NOTES_GUIDANCE)
-            system_parts.append(_TOOL_FILES_GUIDANCE)
+            system_parts.append(_TOOL_GUIDE)
         system_prompt = "\n\n".join(p for p in system_parts if p)
 
         recalled = list(self.store.search_memories(user_text, limit=4))
@@ -152,10 +191,12 @@ class ChatService:
                     recalled.append(loc_mem)
                     seen_ids.add(loc_mem["id"])
 
-        prompt = user_text
+        time_ctx = format_time_context()
         if recalled:
             lines = "\n".join(f"- {m['content']}" for m in recalled)
-            prompt = f"Catatan latar tentang pengguna (pakai hanya jika relevan):\n{lines}\n\n---\nPesan pengguna:\n{user_text}"
+            prompt = f"{time_ctx}\nCatatan latar tentang pengguna (pakai hanya jika relevan):\n{lines}\n\n---\nPesan pengguna:\n{user_text}"
+        else:
+            prompt = f"{time_ctx}\n---\nPesan pengguna:\n{user_text}"
 
         recent = self.store.list_messages(session_id, limit=max_history)
 
@@ -184,17 +225,43 @@ class ChatService:
             if short_title:
                 self.store.rename_session(sid, short_title)
 
+        # Perintah natural dijalankan di sini agar berlaku di semua UI.
+        plain_turn = not images and saved_user_text == user_text.strip()
+        if plain_turn:
+            quick = self.maybe_quick_action(user_text)
+            if quick.handled:
+                self.store.add_message(sid, "user", saved_user_text)
+                self.store.add_message(sid, "assistant", quick.reply)
+                return [], iter([quick.reply])
+        web = (
+            ("search", user_text.strip()[len("/cari"):].strip(" ?.!"))
+            if plain_turn and user_text.strip().lower().startswith("/cari")
+            else None
+        )
+
         messages, recalled = self.build_messages(sid, user_text)
         self.store.add_message(sid, "user", saved_user_text)
 
         def _gen() -> Iterator[str]:
             buf: list[str] = []
             try:
+                if web:
+                    note, prompt = self._web_prompt(*web)
+                    if note:
+                        buf.append(note)
+                        yield note
+                        return
+                    messages[-1] = {"role": "user", "content": prompt}
                 active_tools = (
-                    get_default_tools(self.store, outputs_dir=self.config.outputs_dir, notes_path=self.config.notes_path)
-                    if self.settings.tools_enabled
+                    get_default_tools(
+                        store=self.store,
+                        outputs_dir=self.config.outputs_dir,
+                        notes_path=self.config.notes_path,
+                    )
+                    if self.settings.tools_enabled and not web
                     else None
                 )
+                eff_temp = self.settings.temperature
                 extra_kwargs = {}
                 try:
                     if "session_id" in inspect.signature(self.engine.stream_chat).parameters:
@@ -204,7 +271,7 @@ class ChatService:
                 for delta in self.engine.stream_chat(
                     messages,
                     max_tokens=self.settings.max_tokens,
-                    temperature=self.settings.temperature,
+                    temperature=eff_temp,
                     tools=active_tools,
                     images=images,
                     cancel_check=cancel_check,
