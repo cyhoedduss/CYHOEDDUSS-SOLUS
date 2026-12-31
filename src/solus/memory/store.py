@@ -256,6 +256,31 @@ class SolusStore:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    def update_memory(self, memory_id: str, content: str, tag: str | None = None) -> dict[str, Any] | None:
+        clean = (content or "").strip()
+        if not clean:
+            raise ValueError("Isi memori tidak boleh kosong.")
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT id, content, tag, created_at FROM memories WHERE id = ?",
+                (memory_id,),
+            ).fetchone()
+            if not row:
+                return None
+            new_tag = ((tag if tag is not None else row["tag"]) or "umum").strip()[:40]
+            self._conn.execute(
+                "UPDATE memories SET content = ?, tag = ? WHERE id = ?",
+                (clean, new_tag, memory_id),
+            )
+            if self._fts_enabled:
+                self._conn.execute("DELETE FROM memories_fts WHERE id = ?", (memory_id,))
+                self._conn.execute(
+                    "INSERT INTO memories_fts(id, content, tag) VALUES (?, ?, ?)",
+                    (memory_id, clean, new_tag),
+                )
+            self._conn.commit()
+            return {"id": memory_id, "content": clean, "tag": new_tag, "created_at": row["created_at"]}
+
     def delete_memory(self, memory_id: str) -> bool:
         with self._lock:
             cur = self._conn.execute("DELETE FROM memories WHERE id = ?", (memory_id,))

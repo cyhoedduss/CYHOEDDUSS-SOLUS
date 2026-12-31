@@ -131,17 +131,28 @@ class SolusConfig:
 
     @property
     def uploads_dir(self) -> Path:
-        sdcard_root = Path("/sdcard/Download/cyhoedduss-solus")
-        if sdcard_root.exists() or Path("/sdcard/Download").exists():
-            return sdcard_root / "uploads"
+        if self.base_dir == default_base_dir():
+            sdcard_root = Path("/sdcard/Download/cyhoedduss-solus")
+            if sdcard_root.exists() or Path("/sdcard/Download").exists():
+                return sdcard_root / "uploads"
         return self.data_dir / "uploads"
 
     @property
     def outputs_dir(self) -> Path:
-        sdcard_root = Path("/sdcard/Download/cyhoedduss-solus")
-        if sdcard_root.exists() or Path("/sdcard/Download").exists():
-            return sdcard_root / "outputs"
+        if self.base_dir == default_base_dir():
+            sdcard_root = Path("/sdcard/Download/cyhoedduss-solus")
+            if sdcard_root.exists() or Path("/sdcard/Download").exists():
+                return sdcard_root / "outputs"
         return self.data_dir / "outputs"
+
+    @property
+    def notes_path(self) -> Path:
+        # Keep custom/test base_dir isolated so pytest never touches real /sdcard catatan.md.
+        if self.base_dir == default_base_dir():
+            sdcard_root = Path("/sdcard/Download/cyhoedduss-solus")
+            if sdcard_root.exists() or Path("/sdcard/Download").exists():
+                return sdcard_root / "catatan.md"
+        return self.data_dir / "catatan.md"
 
     @property
     def db_path(self) -> Path:

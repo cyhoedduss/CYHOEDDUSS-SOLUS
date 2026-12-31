@@ -12,6 +12,7 @@ from solus.engine.base import VISION_IGNORED_NOTE, BaseEngine
 from solus.memory.store import SolusStore
 from solus.tools import get_default_tools
 from solus.tools.clock import format_date_context
+from solus.tools.notes import add_note_entry, complete_note_entry, format_notes_output
 
 _TOOL_WEB_GUIDANCE = (
     "Aturan tool web:\n"
@@ -21,6 +22,20 @@ _TOOL_WEB_GUIDANCE = (
     "- Ubah 'hari ini'/'besok' menjadi tanggal absolut di query pencarian.\n"
     "- Jika isi web_search belum cukup, panggil fetch_url ke URL lain dari hasil.\n"
     "- Jawab hanya dari isi halaman yang terbaca dan sebutkan tanggal/sumbernya."
+)
+
+_TOOL_NOTES_GUIDANCE = (
+    "Aturan tool catatan harian (catatan.md):\n"
+    "- Untuk 'buat/tambah catatan ...', LANGSUNG panggil add_note tanpa bertanya detail tambahan (merek/harga/waktu).\n"
+    "- Setiap kali diminta melihat/menanyakan catatan (semua/'hari ini'/'kemarin'/'besok'/'N hari lagi'/'N hari kedepan'), WAJIB panggil read_notes terbaru—jangan menyalin daftar lama dari chat.\n"
+    "- Untuk mengedit catatan, panggil edit_note dengan nomor atau kata kunci.\n"
+    "- Untuk menghapus/selesai (nomor, kata kunci, 'hari ini', 'kemarin', atau 'besok'), panggil complete_note.\n"
+    "- Sampaikan isi hasil tool singkat dan apa adanya tanpa mengulang angka tanggal."
+)
+
+_TOOL_FILES_GUIDANCE = (
+    "Aturan tool file workspace SOLUS:\n"
+    "- Gunakan list_files, read_file, edit_file, delete_file, dan create_file hanya untuk file di dalam workspace SOLUS."
 )
 
 _LOCATION_HINT_RE = re.compile(
@@ -75,6 +90,22 @@ class ChatService:
                 return QuickActionResult(True, "Isi perintah tidak boleh kosong.")
             self.store.add_memory(payload)
             return QuickActionResult(True, f"Tersimpan di memori: {payload}", "memori disimpan")
+        if lower == "/catat" or lower.startswith("/catat "):
+            payload = raw[len("/catat") :].strip()
+            if not payload:
+                return QuickActionResult(True, "Format: /catat <isi catatan>")
+            out = add_note_entry(self.config.notes_path, payload)
+            return QuickActionResult(True, out, "catatan disimpan")
+        if lower == "/catatan" or lower.startswith("/catatan "):
+            filt = raw[len("/catatan") :].strip()
+            out = format_notes_output(self.config.notes_path, filt)
+            return QuickActionResult(True, out, "catatan aktif")
+        if lower == "/selesai" or lower.startswith("/selesai "):
+            target = raw[len("/selesai") :].strip()
+            if not target:
+                return QuickActionResult(True, "Format: /selesai <nomor|kata kunci|hari ini|kemarin>")
+            out = complete_note_entry(self.config.notes_path, target)
+            return QuickActionResult(True, out, "catatan diperbarui")
         return QuickActionResult(False)
 
     def build_messages(
@@ -88,6 +119,8 @@ class ChatService:
         system_parts = [persona, format_date_context()]
         if self.settings.tools_enabled:
             system_parts.append(_TOOL_WEB_GUIDANCE)
+            system_parts.append(_TOOL_NOTES_GUIDANCE)
+            system_parts.append(_TOOL_FILES_GUIDANCE)
         system_prompt = "\n\n".join(p for p in system_parts if p)
 
         recalled = list(self.store.search_memories(user_text, limit=4))
@@ -137,7 +170,7 @@ class ChatService:
             buf: list[str] = []
             try:
                 active_tools = (
-                    get_default_tools(self.store, outputs_dir=self.config.outputs_dir)
+                    get_default_tools(self.store, outputs_dir=self.config.outputs_dir, notes_path=self.config.notes_path)
                     if self.settings.tools_enabled
                     else None
                 )

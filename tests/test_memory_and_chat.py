@@ -56,7 +56,7 @@ class TestMemoryAndChat(unittest.TestCase):
             qa = svc.maybe_quick_action("/ingat suka kopi hitam")
             self.assertTrue(qa.handled)
             self.assertEqual(len(store.list_memories()), 1)
-            self.assertFalse(svc.maybe_quick_action("/catat tes").handled)
+            self.assertTrue(svc.maybe_quick_action("/catat tes").handled)
             self.assertFalse(svc.maybe_quick_action("/ingatkan tes").handled)
 
             sess = store.create_session("Sesi Baru")

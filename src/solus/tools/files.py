@@ -1,8 +1,10 @@
-"""File output tool so SOLUS can save text/code/SVG files and send them to the Web UI."""
+"""Sandboxed workspace file tools (list, create, read, edit, delete) inside outputs_dir."""
 
 from __future__ import annotations
 
+import os
 import re
+import tempfile
 import urllib.parse
 from pathlib import Path
 from typing import Callable
@@ -16,6 +18,7 @@ ALLOWED_EXTS = {
 }
 IMAGE_EXTS = {".svg", ".png", ".jpg", ".jpeg", ".webp"}
 MAX_BYTES = 512 * 1024
+MAX_READ_CHARS = 3000
 
 
 def _safe_filename(raw: str) -> str:
@@ -27,6 +30,24 @@ def _safe_filename(raw: str) -> str:
     if ext not in ALLOWED_EXTS:
         ext = ".txt"
     return f"{stem[:60]}{ext}"
+
+
+def _resolve_existing_file(outputs_dir: Path, raw: str) -> tuple[Path | None, str]:
+    """Strictly resolve a filename inside outputs_dir. Blocks traversal, dotfiles, and symlinks outside."""
+    text = str(raw or "").strip()
+    if not text:
+        return None, "Nama file tidak boleh kosong."
+    if "/" in text or "\\" in text or ".." in text or text.startswith("."):
+        return None, "Akses ditolak: hanya boleh mengakses nama file di dalam workspace SOLUS."
+    root = outputs_dir.resolve()
+    candidate = (root / text).resolve()
+    if candidate.parent != root:
+        return None, "Akses ditolak: path berada di luar workspace SOLUS."
+    if not candidate.exists() or not candidate.is_file():
+        return None, f"File '{text}' tidak ditemukan di workspace SOLUS."
+    if candidate.suffix.lower() not in ALLOWED_EXTS:
+        return None, f"Ekstensi file '{candidate.suffix}' tidak didukung."
+    return candidate, ""
 
 
 def _unique_path(outputs_dir: Path, filename: str) -> Path:
@@ -44,7 +65,7 @@ def _unique_path(outputs_dir: Path, filename: str) -> Path:
 
 def make_file_tools(outputs_dir: Path) -> list[Callable[..., str]]:
     def create_file(filename: str, content: str) -> str:
-        """Create a downloadable file (text, code, markdown, csv, json, html, or svg) for the user."""
+        """Create a downloadable file (text, code, markdown, csv, json, html, or svg) in the SOLUS workspace."""
         safe_name = _safe_filename(filename)
         payload = str(content or "")
         encoded = payload.encode("utf-8")
@@ -77,4 +98,103 @@ def make_file_tools(outputs_dir: Path) -> list[Callable[..., str]]:
         emit_tool_event("create_file", saved_name, "done")
         return f"File berhasil dibuat dan dikirim ke pengguna: {saved_name} ({len(encoded)} byte). Sertakan keterangan singkat saja."
 
-    return [create_file]
+    def list_files() -> str:
+        """List files inside the SOLUS workspace folder (outputs_dir)."""
+        emit_tool_event("list_files", "workspace", "running")
+        try:
+            if not outputs_dir.exists():
+                emit_tool_event("list_files", "workspace", "done")
+                return "Workspace SOLUS masih kosong."
+            files = sorted(
+                (p for p in outputs_dir.iterdir() if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in ALLOWED_EXTS),
+                key=lambda p: p.name.lower(),
+            )
+        except Exception as exc:
+            emit_tool_event("list_files", "workspace", "done")
+            return f"Gagal membaca daftar file: {exc}"
+        emit_tool_event("list_files", "workspace", "done")
+        if not files:
+            return "Workspace SOLUS masih kosong."
+        lines = [f"{i}. {p.name} ({p.stat().st_size} byte)" for i, p in enumerate(files[:50], start=1)]
+        if len(files) > 50:
+            lines.append(f"... (+{len(files) - 50} file lainnya)")
+        return "File di workspace SOLUS:\n" + "\n".join(lines)
+
+    def read_file(filename: str) -> str:
+        """Read a text file inside the SOLUS workspace folder."""
+        emit_tool_event("read_file", str(filename or "")[:40], "running")
+        target, err = _resolve_existing_file(outputs_dir, filename)
+        if err or target is None:
+            emit_tool_event("read_file", str(filename or "")[:40], "done")
+            return err
+        try:
+            content = target.read_text(encoding="utf-8", errors="replace")
+        except Exception as exc:
+            emit_tool_event("read_file", target.name, "done")
+            return f"Gagal membaca file {target.name}: {exc}"
+        emit_tool_event("read_file", target.name, "done")
+        if len(content) > MAX_READ_CHARS:
+            return f"Isi {target.name} (dipotong ke {MAX_READ_CHARS} karakter pertama):\n{content[:MAX_READ_CHARS]}..."
+        return f"Isi {target.name}:\n{content}"
+
+    def edit_file(filename: str, old_text: str, new_text: str) -> str:
+        """Replace exact old_text with new_text in an existing file inside the SOLUS workspace."""
+        emit_tool_event("edit_file", str(filename or "")[:40], "running")
+        target, err = _resolve_existing_file(outputs_dir, filename)
+        if err or target is None:
+            emit_tool_event("edit_file", str(filename or "")[:40], "done")
+            return err
+        needle = str(old_text or "")
+        replacement = str(new_text or "")
+        if not needle:
+            emit_tool_event("edit_file", target.name, "done")
+            return "old_text tidak boleh kosong."
+        try:
+            content = target.read_text(encoding="utf-8", errors="replace")
+        except Exception as exc:
+            emit_tool_event("edit_file", target.name, "done")
+            return f"Gagal membaca file {target.name}: {exc}"
+        count = content.count(needle)
+        if count == 0:
+            emit_tool_event("edit_file", target.name, "done")
+            return f"Teks lama tidak ditemukan di {target.name}."
+        if count > 1:
+            emit_tool_event("edit_file", target.name, "done")
+            return f"Teks lama cocok {count} kali di {target.name}; sertakan konteks lebih spesifik."
+        updated = content.replace(needle, replacement, 1)
+        encoded = updated.encode("utf-8")
+        if len(encoded) > MAX_BYTES:
+            emit_tool_event("edit_file", target.name, "done")
+            return f"Ukuran file hasil edit melebihi batas ({MAX_BYTES} byte)."
+        fd, tmp_name = tempfile.mkstemp(prefix=".solus_edit_", suffix=".tmp", dir=str(target.parent))
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(encoded)
+            os.replace(tmp_name, target)
+        except Exception as exc:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            emit_tool_event("edit_file", target.name, "done")
+            return f"Gagal menyimpan perubahan {target.name}: {exc}"
+        emit_tool_event("edit_file", target.name, "done")
+        return f"File {target.name} berhasil diperbarui ({len(encoded)} byte)."
+
+    def delete_file(filename: str) -> str:
+        """Delete a file strictly inside the SOLUS workspace folder."""
+        emit_tool_event("delete_file", str(filename or "")[:40], "running")
+        target, err = _resolve_existing_file(outputs_dir, filename)
+        if err or target is None:
+            emit_tool_event("delete_file", str(filename or "")[:40], "done")
+            return err
+        name = target.name
+        try:
+            target.unlink()
+        except Exception as exc:
+            emit_tool_event("delete_file", name, "done")
+            return f"Gagal menghapus file {name}: {exc}"
+        emit_tool_event("delete_file", name, "done")
+        return f"File {name} berhasil dihapus dari workspace SOLUS."
+
+    return [create_file, list_files, read_file, edit_file, delete_file]

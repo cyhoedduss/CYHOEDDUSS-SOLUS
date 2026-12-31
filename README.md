@@ -1,4 +1,4 @@
-# CYHOEDDUSS-SOLUS v2.4.2
+# CYHOEDDUSS-SOLUS v2.5.0
 
 Asisten AI offline & lokal-pertama untuk Android Termux, dirancang modular dengan fokus utama pada model **`.litertlm`** (`LiteRT-LM` GPU-first) yang ringan di ponsel tanpa mengorbankan animasi maupun 60 FPS.
 

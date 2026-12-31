@@ -14,6 +14,7 @@ from typing import Any
 from solus import __version__
 from solus.config import VALID_BACKENDS, VALID_CACHE_MODES, VALID_ENGINES
 from solus.tools import available_tools
+from solus.ui.commands import COMMAND_SPECS, format_help_text
 from solus.ui.loader import play_star_wave_loader, silence_native_stdio
 
 GOLD = "\033[38;5;220m"
@@ -345,6 +346,43 @@ def _status_label(app: Any, color: bool, load_done: threading.Event, load_err: l
     return f"{MUTED}STANDBY{RESET}" if color else "STANDBY"
 
 
+def _show_help_menu(color: bool) -> None:
+    """Show all SOLUS slash commands neatly grouped and numbered; 0 returns to main menu."""
+    w = _width()
+    while True:
+        _clear()
+        if color:
+            print(f"\n  {GOLD_BOLD}✦  HELP  ·  ALL COMMANDS  ✦{RESET}")
+        else:
+            print("\n  HELP - ALL COMMANDS")
+        print(_line(color, w))
+        print(format_help_text(color=color))
+        print(_line(color, w))
+        if color:
+            print(f"  {MUTED} 0  Back        ·  Return to menu{RESET}")
+        else:
+            print("   0  Back        -  Return to menu")
+        print(_line(color, w))
+
+        pick = _prompt("Nomor perintah (0 kembali): ", color)
+        if pick.lower() in ("0", "b", "back", ""):
+            return
+        if pick.isdigit():
+            idx = int(pick) - 1
+            if 0 <= idx < len(COMMAND_SPECS):
+                cat, _base, usage, desc = COMMAND_SPECS[idx]
+                print()
+                if color:
+                    print(f"  {GOLD_BOLD}{idx + 1}. {usage}{RESET}  {MUTED}[{cat}]{RESET}")
+                    print(f"     {desc}")
+                else:
+                    print(f"  {idx + 1}. {usage} [{cat}]")
+                    print(f"     {desc}")
+                _prompt("Tekan Enter untuk lanjut...", color)
+                continue
+        _pause_notice(f"Pilih 1..{len(COMMAND_SPECS)} atau 0 untuk kembali.", color, is_err=True)
+
+
 def run_launcher(app: Any) -> str:
     """Play opening wave and show minimalist CYHOEDDUSS launcher. Returns 'web'|'curses'|'plain'|'exit'."""
     color = _use_color()
@@ -392,6 +430,7 @@ def run_launcher(app: Any) -> str:
             print(f"  {GOLD_BOLD}2{RESET}  Curses UI  {MUTED}·  Full-screen terminal{RESET}")
             print(f"  {GOLD_BOLD}3{RESET}  Plain UI   {MUTED}·  Lightweight scroll{RESET}")
             print(f"  {GOLD_BOLD}4{RESET}  Settings   {MUTED}·  Configure SOLUS{RESET}")
+            print(f"  {GOLD_BOLD}5{RESET}  Help       {MUTED}·  All slash commands{RESET}")
             print(f"  {MUTED}0  Exit       ·  Close SOLUS{RESET}")
             print(_line(color, w))
         else:
@@ -407,6 +446,7 @@ def run_launcher(app: Any) -> str:
             print("  2  Curses UI  -  Full-screen terminal")
             print("  3  Plain UI   -  Lightweight scroll")
             print("  4  Settings   -  Configure SOLUS")
+            print("  5  Help       -  All slash commands")
             print("  0  Exit       -  Close SOLUS")
             print(_line(color, w))
 
@@ -423,6 +463,9 @@ def run_launcher(app: Any) -> str:
             return "plain"
         if choice in ("4", "settings", "setting"):
             _settings_menu(app, color)
+            continue
+        if choice in ("5", "help", "h"):
+            _show_help_menu(color)
             continue
         if choice in ("0", "exit", "quit", "q"):
             return "exit"

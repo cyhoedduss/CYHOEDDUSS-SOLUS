@@ -635,15 +635,51 @@ async function renderMemoriesTab(body) {
   `;
   const list = document.getElementById('memList');
   if (!memories.length) list.innerHTML = '<div class="empty">Belum ada memori.</div>';
+  window._memCache = memories;
   for (const m of memories) {
     const c = document.createElement('div');
     c.className = 'item-card';
     c.innerHTML = `
       <span class="item-title"><span class="mem-badge">${esc(m.tag)}</span>${esc(m.content)}</span>
+      <button class="sm" onclick="startEditMemory('${esc(m.id)}')">Edit</button>
       <button class="sm danger" onclick="delMemory('${esc(m.id)}')">×</button>
     `;
     list.appendChild(c);
   }
+}
+
+function startEditMemory(id) {
+  const mem = (window._memCache || []).find((x) => x.id === id);
+  if (!mem) return;
+  const list = document.getElementById('memList');
+  if (!list) return;
+  const existing = document.getElementById('memEditBox');
+  if (existing) existing.remove();
+  const box = document.createElement('div');
+  box.id = 'memEditBox';
+  box.className = 'item-card';
+  box.style.flexDirection = 'column';
+  box.style.alignItems = 'stretch';
+  box.style.gap = '6px';
+  box.innerHTML = `
+    <div class="section-label">Edit Memori</div>
+    <input id="memEditContent" type="text" value="${esc(mem.content)}" />
+    <div class="row-inline">
+      <input id="memEditTag" type="text" value="${esc(mem.tag || 'umum')}" placeholder="Tag" />
+      <button class="primary sm" onclick="saveEditMemory('${esc(mem.id)}')">Simpan</button>
+      <button class="sm" onclick="document.getElementById('memEditBox')?.remove()">Batal</button>
+    </div>
+  `;
+  list.prepend(box);
+  document.getElementById('memEditContent')?.focus();
+}
+
+async function saveEditMemory(id) {
+  const content = (document.getElementById('memEditContent')?.value || '').trim();
+  const tag = (document.getElementById('memEditTag')?.value || 'umum').trim();
+  if (!content) return;
+  await api('/api/memories/update', { method: 'POST', body: JSON.stringify({ id, content, tag }) });
+  await renderMemoriesTab(document.getElementById('sideBody'));
 }
 
 async function addMemory() {
@@ -852,9 +888,96 @@ async function saveNetwork(useOpenAI) {
   await refreshStatus();
 }
 
+
+let slashCommandsCache = null;
+let slashActiveIndex = 0;
+const FALLBACK_SLASH_COMMANDS = [
+  { cmd: '/catat', usage: '/catat <teks>', desc: 'Tambah catatan baru ke catatan.md', insert: '/catat ' },
+  { cmd: '/catatan', usage: '/catatan [filter]', desc: 'Lihat catatan (kosong, hari ini, kemarin, besok, kata kunci)', insert: '/catatan ' },
+  { cmd: '/selesai', usage: '/selesai <target>', desc: 'Tandai selesai & hapus catatan (nomor, kata kunci, tanggal)', insert: '/selesai ' },
+  { cmd: '/ingat', usage: '/ingat <fakta>', desc: 'Simpan fakta ke memori jangka panjang', insert: '/ingat ' },
+];
+
+async function ensureSlashCommands() {
+  if (slashCommandsCache && slashCommandsCache.length) return slashCommandsCache;
+  try {
+    const res = await fetch('/api/commands');
+    if (!res.ok) return FALLBACK_SLASH_COMMANDS;
+    const data = await res.json();
+    const list = Array.isArray(data.commands) ? data.commands : [];
+    if (list.length) {
+      slashCommandsCache = list;
+      return list;
+    }
+  } catch (_) {}
+  return FALLBACK_SLASH_COMMANDS;
+}
+
+
+function renderSlashMatches(matches) {
+  const menu = document.getElementById('slashMenu');
+  if (!menu || !matches.length) {
+    hideSlashMenu();
+    return;
+  }
+  slashActiveIndex = Math.min(slashActiveIndex, matches.length - 1);
+  const esc = (s) => String(s).replace(/[&<>"']/g, (ch) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+  menu.innerHTML = matches.map((c, idx) =>
+    `<button type="button" class="slash-item${idx === slashActiveIndex ? ' active' : ''}" onclick="applySlashCommand('${c.insert}')">` +
+    `<span class="slash-cmd">${esc(c.usage)}</span>` +
+    `<span class="slash-desc">${esc(c.desc)}</span>` +
+    `</button>`
+  ).join('');
+  menu.style.display = 'block';
+}
+
+function hideSlashMenu() {
+  const menu = document.getElementById('slashMenu');
+  if (menu) {
+    menu.style.display = 'none';
+    menu.innerHTML = '';
+  }
+  slashActiveIndex = 0;
+}
+
+function applySlashCommand(insertText) {
+  const input = document.getElementById('input');
+  if (!input) return;
+  input.value = insertText;
+  hideSlashMenu();
+  input.focus();
+}
+
+async function onComposerInput() {
+  const input = document.getElementById('input');
+  const menu = document.getElementById('slashMenu');
+  if (!input || !menu) return;
+  const val = input.value || '';
+  if (!val.startsWith('/') || val.includes(' ') || val.includes('\n')) {
+    hideSlashMenu();
+    return;
+  }
+  const cmds = await ensureSlashCommands();
+  const q = val.toLowerCase();
+  const matches = cmds.filter((c) => c.cmd.toLowerCase().startsWith(q));
+  if (!matches.length) {
+    hideSlashMenu();
+    return;
+  }
+  renderSlashMatches(matches);
+}
+
 function onKey(e) {
+  const menu = document.getElementById('slashMenu');
+  const menuOpen = menu && menu.style.display !== 'none';
+  if (e.key === 'Escape' && menuOpen) {
+    e.preventDefault();
+    hideSlashMenu();
+    return;
+  }
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault();
+    hideSlashMenu();
     sendOrStop();
   }
 }

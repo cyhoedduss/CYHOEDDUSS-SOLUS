@@ -120,5 +120,31 @@ class TestTools(unittest.TestCase):
             set_file_listener(None)
 
 
+    def test_workspace_file_crud_and_sandbox_guard(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from solus.tools.files import make_file_tools
+
+        for name in ("create_file", "list_files", "read_file", "edit_file", "delete_file"):
+            self.assertIn(name, available_tools())
+
+        with tempfile.TemporaryDirectory() as td:
+            create_file, list_files, read_file, edit_file, delete_file = make_file_tools(Path(td))
+            self.assertIn("kosong", list_files())
+            create_file("catatan_kerja.md", "Baris satu\nBaris dua")
+            self.assertIn("catatan_kerja.md", list_files())
+            self.assertIn("Baris dua", read_file("catatan_kerja.md"))
+
+            upd = edit_file("catatan_kerja.md", "Baris dua", "Baris dua revisi")
+            self.assertIn("berhasil diperbarui", upd)
+            self.assertIn("Baris dua revisi", read_file("catatan_kerja.md"))
+
+            self.assertIn("Akses ditolak", read_file("../secret.txt"))
+            self.assertIn("Akses ditolak", edit_file("../../etc/passwd", "a", "b"))
+            self.assertIn("Akses ditolak", delete_file(".env"))
+
+            self.assertIn("berhasil dihapus", delete_file("catatan_kerja.md"))
+            self.assertIn("kosong", list_files())
+
 if __name__ == "__main__":
     unittest.main()

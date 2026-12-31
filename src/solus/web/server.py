@@ -198,6 +198,22 @@ def _make_handler(app: SolusApp):
                 st["available_engines"] = available_engines()
                 self._send_json(st)
                 return
+            if path == "/api/commands":
+                from solus.ui.commands import COMMAND_SPECS
+
+                cmds = [
+                    {
+                        "cmd": base,
+                        "usage": usage,
+                        "desc": desc,
+                        "category": cat,
+                        "insert": f"{base} " if ("<" in usage or "[" in usage) else base,
+                    }
+                    for cat, base, usage, desc in COMMAND_SPECS
+                    if base not in ("/clear", "/back", "/exit", "/file")
+                ]
+                self._send_json({"commands": cmds})
+                return
             if path == "/api/sessions":
                 self._send_json({"sessions": app.store.list_sessions()})
                 return
@@ -275,6 +291,28 @@ def _make_handler(app: SolusApp):
             if path == "/api/sessions":
                 sess = app.store.create_session(str(data.get("title") or "Sesi Baru"))
                 self._send_json({"session": sess}, 201)
+                return
+
+            if path == "/api/memories/update":
+                mid = str(data.get("id") or "").strip()
+                if not mid:
+                    self._send_json({"error": "ID memori wajib diisi."}, 400)
+                    return
+                try:
+                    raw_tag = data.get("tag")
+                    mem = app.store.update_memory(
+                        mid,
+                        str(data.get("content") or ""),
+                        str(raw_tag) if raw_tag is not None else None,
+                    )
+                    if not mem:
+                        self._send_json({"error": "Memori tidak ditemukan."}, 404)
+                        return
+                    if callable(getattr(app.engine, "reset_conversation", None)):
+                        app.engine.reset_conversation()
+                    self._send_json({"memory": mem})
+                except ValueError as exc:
+                    self._send_json({"error": str(exc)}, 400)
                 return
 
             if path == "/api/memories":
@@ -452,6 +490,20 @@ def _make_handler(app: SolusApp):
                 self._sse_send({"type": "delta", "text": quick.reply})
                 self._sse_send({"type": "done", "badge": quick.badge, "tok_per_s": 0})
                 return
+            if text.startswith("/"):
+                from solus.ui.commands import handle_slash_command
+
+                cmd_res = handle_slash_command(text, app, sid, color=False)
+                if cmd_res.handled:
+                    next_sid = cmd_res.new_session_id or sid
+                    next_sess = app.store.get_session(next_sid) or session
+                    reply_text = cmd_res.output or "OK."
+                    app.store.add_message(next_sid, "user", text)
+                    app.store.add_message(next_sid, "assistant", reply_text)
+                    self._sse_send({"type": "session", "session_id": next_sid, "title": next_sess["title"]})
+                    self._sse_send({"type": "delta", "text": reply_text})
+                    self._sse_send({"type": "done", "badge": "perintah", "tok_per_s": 0})
+                    return
 
             started = time.perf_counter()
             first_delta_t = None

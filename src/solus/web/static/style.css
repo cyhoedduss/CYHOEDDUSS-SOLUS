@@ -767,3 +767,31 @@ ul { margin: 4px 0 4px 18px; padding: 0; }
   border-color: var(--gold);
   background: rgba(212, 163, 89, 0.14);
 }
+
+.slash-menu {
+  margin: 0 10px 6px;
+  background: #0d0d0d;
+  border: 1px solid rgba(245, 184, 46, 0.35);
+  border-radius: 12px;
+  overflow: hidden;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.slash-item {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 12px;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  color: #f3f3f3;
+  text-align: left;
+  cursor: pointer;
+  font-size: 13px;
+}
+.slash-item:last-child { border-bottom: none; }
+.slash-item:hover, .slash-item.active { background: rgba(245, 184, 46, 0.14); }
+.slash-cmd { color: #f5b82e; font-weight: 700; white-space: nowrap; }
+.slash-desc { color: #b5b5b5; font-size: 12px; }

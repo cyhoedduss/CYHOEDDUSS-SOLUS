@@ -26,10 +26,15 @@ COMMAND_SPECS: tuple[tuple[str, str, str, str], ...] = (
     ("Session & Chat", "/clear", "/clear", "Clear terminal screen"),
     ("Memory & Persona", "/memory", "/memory", "List saved long-term memories"),
     ("Memory & Persona", "/remember", "/remember <text>", "Save a fact to long-term memory"),
+    ("Memory & Persona", "/edit", "/edit memory <num> <text>", "Edit a saved memory by number"),
+    ("Notes", "/catat", "/catat <text>", "Add a new note to catatan.md"),
+    ("Notes", "/catatan", "/catatan [filter]", "List notes (all, hari ini, kemarin, besok, keyword)"),
+    ("Notes", "/selesai", "/selesai <target>", "Mark note(s) done and delete from catatan.md"),
     ("Memory & Persona", "/persona", "/persona [text]", "View or update system persona"),
     ("Model & Tools", "/model", "/model [num|name]", "List or switch .litertlm models"),
     ("Model & Tools", "/backend", "/backend <gpu|cpu>", "Switch backend and reload model"),
     ("Model & Tools", "/file", "/file <path> [ask]", "Attach a text file or image"),
+    ("Model & Tools", "/storage", "/storage [file]", "List workspace files or read a file"),
     ("Model & Tools", "/vision", "/vision [on|off]", "Toggle image vision mode"),
     ("Model & Tools", "/tool", "/tool [on|off]", "Toggle native tool calling"),
     ("Model & Tools", "/tools", "/tools [on|off]", "List or toggle native tools"),
@@ -279,8 +284,8 @@ def handle_slash_command(
         if not mems:
             return CommandResult(handled=True, output="No memories saved yet. Use /remember <text>.")
         lines = [f"Saved memories ({len(mems)}):"]
-        for m in mems[:20]:
-            lines.append(f"  - [{m['tag']}] {m['content']}")
+        for i, m in enumerate(mems[:20], start=1):
+            lines.append(f"  {i}. [{m['tag']}] {m['content']}")
         return CommandResult(handled=True, output="\n".join(lines))
 
     if cmd in ("/remember", "/ingat"):
@@ -288,6 +293,39 @@ def handle_slash_command(
             return CommandResult(handled=True, output="Usage: /remember <important fact>")
         mem = app.store.add_memory(arg, tag="umum")
         return CommandResult(handled=True, output=f"Saved to memory: {mem['content']}")
+
+    if cmd == "/edit":
+        sub = arg.strip()
+        if sub.lower().startswith("memory "):
+            sub = sub[len("memory ") :].strip()
+        elif sub.lower().startswith("memori "):
+            sub = sub[len("memori ") :].strip()
+        parts = sub.split(maxsplit=1)
+        if len(parts) < 2 or not parts[0].isdigit():
+            return CommandResult(handled=True, output="Usage: /edit memory <num> <new text>")
+        idx = int(parts[0]) - 1
+        new_text = parts[1].strip()
+        mems = app.store.list_memories()
+        if not (0 <= idx < len(mems)):
+            return CommandResult(handled=True, output=f"Invalid memory number (1..{len(mems)}).")
+        updated = app.store.update_memory(mems[idx]["id"], new_text)
+        if not updated:
+            return CommandResult(handled=True, output="Memory not found.")
+        if callable(getattr(app.engine, "reset_conversation", None)):
+            app.engine.reset_conversation()
+        return CommandResult(handled=True, output=f"Updated memory [{idx + 1}]: {updated['content']}")
+
+    if cmd in ("/catat", "/catatan", "/selesai"):
+        qa = app.chat.maybe_quick_action(raw)
+        if qa.handled:
+            return CommandResult(handled=True, output=qa.reply)
+
+    if cmd == "/storage":
+        from solus.tools.files import make_file_tools
+
+        _create, list_files, read_file, _edit, _delete = make_file_tools(app.config.outputs_dir)
+        out = read_file(arg) if arg else list_files()
+        return CommandResult(handled=True, output=out)
 
     if cmd == "/persona":
         if not arg:
