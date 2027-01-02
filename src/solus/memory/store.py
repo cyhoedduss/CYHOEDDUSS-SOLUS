@@ -232,7 +232,7 @@ class SolusStore:
         tokens = _query_tokens(query)
         if not tokens:
             return []
-        fts_q = " OR ".join(f'"{t}"*' for t in tokens)
+        fts_q = _fts_query(query)
         with self._lock:
             if self._fts_enabled:
                 try:

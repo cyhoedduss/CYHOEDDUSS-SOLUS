@@ -88,8 +88,6 @@ def format_help_text(*, color: bool = False) -> str:
     return "\n".join(lines)
 
 
-HELP_TEXT = format_help_text(color=False)
-
 
 def format_command_table(prefix: str = "/", *, limit: int = 12, color: bool = False) -> str:
     """Render a compact 2-column slash-command table with vertical separator."""

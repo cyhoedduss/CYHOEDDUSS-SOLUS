@@ -25,6 +25,7 @@ class MockEngine(BaseEngine):
 
     def stream_chat(self, messages, *, max_tokens=512, temperature=0.7, tools=None, images=None, cancel_check=None):
         self.last_messages = messages
+        self.last_tools = tools
         yield "Jawaban "
         yield "mock."
 
@@ -99,6 +100,34 @@ class TestMemoryAndChat(unittest.TestCase):
             self.assertEqual([m["content"] for m in latest], ["msg-7", "msg-8", "msg-9", "msg-10"])
             older = store.list_messages(sess["id"], limit=4, before_id=latest[0]["id"])
             self.assertEqual([m["content"] for m in older], ["msg-3", "msg-4", "msg-5", "msg-6"])
+            store.close()
+
+
+    def test_intents_quick_actions_and_tool_scoping_wired(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = SolusConfig(base_dir=Path(tmp))
+            store = SolusStore(cfg.db_path)
+            eng = MockEngine()
+            svc = ChatService(cfg, store, eng, RuntimeSettings(tools_enabled=True))
+
+            # Natural regex shortcuts (0-token) are active
+            self.assertTrue(svc.maybe_quick_action("catat beli beras").handled)
+            self.assertTrue(svc.maybe_quick_action("jam berapa sekarang?").handled)
+            self.assertTrue(svc.maybe_quick_action("cek baterai").handled)
+            self.assertTrue(svc.maybe_quick_action("daftar file di storage").handled)
+
+            # /carikan must not be misread as /cari
+            sess = store.create_session("Sesi Baru")
+            _, stream = svc.stream_turn(sess["id"], "/carikan ide menu makan malam")
+            self.assertEqual("".join(stream), "Jawaban mock.")
+            self.assertEqual(eng.last_messages[-1]["content"].splitlines()[-1], "/carikan ide menu makan malam")
+
+            # select_tools_for_message scopes tools for notes-only prompt
+            _, stream_notes = svc.stream_turn(sess["id"], "tolong rapikan agenda rapat minggu depan")
+            self.assertEqual("".join(stream_notes), "Jawaban mock.")
+            tool_names = [t.__name__ for t in (eng.last_tools or [])]
+            self.assertIn("read_notes", tool_names)
+            self.assertNotIn("web_search", tool_names)
             store.close()
 
 

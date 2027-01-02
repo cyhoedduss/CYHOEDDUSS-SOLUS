@@ -58,7 +58,6 @@ from solus.ui.loader import play_model_loading_screen, silence_native_stdio
 # CYHOEDDUSS bright gold / bronze / cream / emerald / teal palette
 _RST = "\033[0m"
 _BOLD = "\033[1m"
-_DIM = "\033[2m"
 _GOLD_RGB = (255, 215, 0)
 _BRONZE_RGB = (205, 127, 50)
 _CREAM_RGB = (255, 245, 175)
@@ -460,23 +459,6 @@ class SolusHermesUI:
                 chunks.append("\n".join(lines))
         if chunks:
             self._emit_scrollback("\n".join(chunks))
-
-    def _shimmer_thinking_fragments(self, text: str, step: int) -> list[tuple[str, str]]:
-        dots = "." * ((step // 3) % 4)
-        label = f"{text}{dots}"
-        phase = (step * 0.9) % (len(label) + 10) - 5
-        frags: list[tuple[str, str]] = []
-        for idx, ch in enumerate(label):
-            dist = abs(idx - phase)
-            t = max(0.0, 1.0 - dist / 4.5)
-            color = (
-                _lerp_rgb(_BRONZE_RGB, _CREAM_RGB, (t - 0.5) * 2.0)
-                if t > 0.5
-                else _lerp_rgb(_BRONZE_RGB, _GOLD_RGB, t * 2.0)
-            )
-            hex_c = f"#{color[0]:02x}{color[1]:02x}{color[2]:02x}"
-            frags.append((f"{hex_c} italic", ch))
-        return frags
 
     def _get_spinner_fragments(self) -> list[tuple[str, str]]:
         with self._lock:

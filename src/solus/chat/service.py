@@ -11,10 +11,12 @@ from solus.config import RuntimeSettings, SolusConfig
 from solus.chat import intents
 from solus.engine.base import VISION_IGNORED_NOTE, BaseEngine
 from solus.memory.store import SolusStore
-from solus.tools import get_default_tools, web_search
-from solus.tools.clock import format_date_context, format_time_context
+from solus.tools import web_search
+from solus.tools.clock import format_date_context, format_time_context, get_current_time
+from solus.tools.device import device_status
+from solus.tools.files import ALLOWED_EXTS as _WORKSPACE_EXTS, make_file_tools
 from solus.tools.notes import add_note_entry, build_daily_briefing, complete_note_entry, format_notes_output
-from solus.tools.files import ALLOWED_EXTS as _WORKSPACE_EXTS
+from solus.tools.registry import select_tools_for_message
 
 _TOOL_GUIDE = (
     "Aturan kerja saat menerima permintaan:\n"
@@ -79,6 +81,9 @@ class ChatService:
 
     def maybe_quick_action(self, text: str) -> QuickActionResult:
         raw = text.strip()
+        cmd = intents.to_command(raw)
+        if cmd:
+            raw = cmd
         lower = raw.lower()
         if lower.startswith("/ingat "):
             payload = raw[len("/ingat ") :].strip()
@@ -118,6 +123,16 @@ class ChatService:
                 file_count=file_n,
             )
             return QuickActionResult(True, out, "ringkasan hari ini")
+        qt = intents.quick_tool(raw)
+        if qt == "time":
+            return QuickActionResult(True, get_current_time(), "waktu lokal")
+        if qt == "device":
+            return QuickActionResult(True, device_status(), "status perangkat")
+        if qt == "files":
+            file_tools = {getattr(fn, "__name__", ""): fn for fn in make_file_tools(self.config.outputs_dir)}
+            list_fn = file_tools.get("list_files")
+            if list_fn is not None:
+                return QuickActionResult(True, str(list_fn()), "daftar file")
         return QuickActionResult(False)
 
     def _web_prompt(self, kind: str, query: str) -> tuple[str, str]:
@@ -233,11 +248,14 @@ class ChatService:
                 self.store.add_message(sid, "user", saved_user_text)
                 self.store.add_message(sid, "assistant", quick.reply)
                 return [], iter([quick.reply])
-        web = (
-            ("search", user_text.strip()[len("/cari"):].strip(" ?.!"))
-            if plain_turn and user_text.strip().lower().startswith("/cari")
-            else None
-        )
+        stripped = user_text.strip()
+        low = stripped.lower()
+        if plain_turn and (low == "/cari" or low.startswith("/cari ")):
+            web = ("search", stripped[len("/cari"):].strip(" ?.!"))
+        elif plain_turn:
+            web = intents.web_intent(stripped)
+        else:
+            web = None
 
         messages, recalled = self.build_messages(sid, user_text)
         self.store.add_message(sid, "user", saved_user_text)
@@ -253,11 +271,12 @@ class ChatService:
                         return
                     messages[-1] = {"role": "user", "content": prompt}
                 active_tools = (
-                    get_default_tools(
+                    select_tools_for_message(
+                        user_text,
                         store=self.store,
                         outputs_dir=self.config.outputs_dir,
                         notes_path=self.config.notes_path,
-                    )
+                    )[0]
                     if self.settings.tools_enabled and not web
                     else None
                 )

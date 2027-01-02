@@ -13,7 +13,7 @@ from typing import Any
 
 from solus import __version__
 from solus.tools.events import set_file_listener, set_tool_listener
-from solus.ui.commands import SLASH_COMMANDS, complete_slash_commands, handle_slash_command
+from solus.ui.commands import complete_slash_commands, handle_slash_command
 from solus.ui.loader import play_model_loading_screen, silence_native_stdio
 
 GOLD = "\033[38;5;220m"

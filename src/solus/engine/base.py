@@ -32,13 +32,6 @@ class EngineStatus:
         }
 
 
-@dataclass
-class ChatStats:
-    tokens: int = 0
-    elapsed_s: float = 0.0
-    tok_per_s: float = 0.0
-
-
 class BaseEngine(ABC):
     """Contract implemented by every inference backend (LiteRT-LM, OpenAI, future plugins)."""
 
