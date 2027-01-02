@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cyhoedduss-solus"
-version = "2.7.0"
+version = "2.7.1"
 description = "CYHOEDDUSS-SOLUS — Modular offline AI assistant for Android Termux powered by LiteRT-LM (.litertlm)"
 readme = "README.md"
 requires-python = ">=3.10"

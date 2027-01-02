@@ -206,23 +206,6 @@ def _make_handler(app: SolusApp):
             if path.startswith("/static/"):
                 self._send_static(path[len("/static/") :])
                 return
-            if path == "/health":
-                from solus import __version__ as solus_version
-                st = app.engine.status().to_dict()
-                is_online = bool(st.get("online"))
-                self._send_json({
-                    "ok": True,
-                    "service": "solus",
-                    "version": solus_version,
-                    "state": "online" if is_online else "offline",
-                    "online": is_online,
-                    "loaded": is_online,
-                    "engine": st.get("engine", ""),
-                    "backend": st.get("backend", ""),
-                    "model": st.get("model", ""),
-                    "detail": st.get("detail", ""),
-                })
-                return
             if path == "/api/status":
                 st = app.engine.status().to_dict()
                 st["available_engines"] = available_engines()
@@ -422,9 +405,6 @@ def _make_handler(app: SolusApp):
                 self._handle_upload(data)
                 return
 
-            if path == "/ask":
-                self._handle_imperium_ask(data)
-                return
 
             if path == "/api/chat":
                 self._handle_chat_sse(data)
@@ -496,88 +476,6 @@ def _make_handler(app: SolusApp):
                 except Exception:
                     text_excerpt = ""
             self._send_json({"attachment": {"id": saved_name, "name": orig_name, "saved_name": saved_name, "kind": kind, "path": str(saved_path), "size_bytes": len(blob), "preview_url": f"/api/uploads/{urllib.parse.quote(saved_name)}", "text_excerpt": text_excerpt}}, 201)
-
-        def _handle_imperium_ask(self, data: dict[str, Any]) -> None:
-            st = app.engine.status().to_dict()
-            if not st.get("online"):
-                self._send_json(
-                    {
-                        "ok": False,
-                        "error": "Model lokal SOLUS belum aktif atau belum dimuat.",
-                    },
-                    503,
-                )
-                return
-
-            question = str(data.get("question") or "").strip()
-            if not question:
-                self._send_json({"ok": False, "error": "Pertanyaan kosong"}, 400)
-                return
-
-            ctx_parts = [f"Pertanyaan dari IMPERIUM: {question}"]
-            folder = data.get("folder")
-            if isinstance(folder, dict) and folder.get("path") is not None:
-                ctx_parts.append(
-                    f"Folder aktif: /workspace/{folder.get('path', '')} "
-                    f"({folder.get('dirs', 0)} folder, {folder.get('files', 0)} file)"
-                )
-            tail = str(data.get("terminal_tail") or "").strip()
-            if tail:
-                ctx_parts.append(f"Ekor terminal terakhir:\n{tail[-3000:]}")
-            active_file = data.get("active_file")
-            if isinstance(active_file, dict) and active_file.get("path"):
-                snippet = str(active_file.get("snippet") or "")[:1500]
-                ctx_parts.append(f"File aktif ({active_file['path']}):\n{snippet}")
-            last_bk = data.get("last_bengkel")
-            if isinstance(last_bk, dict) and last_bk.get("tool"):
-                ctx_parts.append(
-                    f"Hasil Bengkel terakhir ({last_bk['tool']}): {str(last_bk.get('summary') or '')[:800]}"
-                )
-            ctx_parts.append(
-                "Jawab ringkas dalam Bahasa Indonesia (sapa Partner). Jelaskan apa yang terjadi "
-                "dan alasan langkah yang disarankan sebelum memberi perintah."
-            )
-            prompt = "\n\n".join(ctx_parts)
-
-            if not app._lock.acquire(blocking=False):
-                self._send_json({"ok": False, "error": "SOLUS sedang sibuk memproses permintaan lain."}, 503)
-                return
-            try:
-                cancel_ev = app.reset_cancel()
-                session_id = str(data.get("session_id") or "").strip() or None
-                _, gen = app.chat.stream_turn(
-                    session_id or "",
-                    prompt,
-                    display_text=question,
-                    cancel_check=cancel_ev.is_set,
-                )
-                chunks: list[str] = []
-                for chunk in gen:
-                    if cancel_ev.is_set():
-                        break
-                    chunks.append(chunk)
-                answer = "".join(chunks).strip()
-            except Exception as exc:
-                self._send_json({"ok": False, "error": str(exc)}, 500)
-                return
-            finally:
-                app._lock.release()
-
-            actions: list[dict[str, str]] = []
-            for m in re.finditer(r"```(?:bash|sh|shell)?\n([^`]+?)```", answer, flags=re.IGNORECASE):
-                cmd = m.group(1).strip().splitlines()[0].strip()
-                if cmd and not cmd.startswith("#"):
-                    actions.append({"type": "terminal", "label": f"Tempel: {cmd[:32]}", "command": cmd})
-                    if len(actions) >= 3:
-                        break
-
-            self._send_json({
-                "ok": True,
-                "answer": answer or "SOLUS tidak menghasilkan jawaban.",
-                "findings": [],
-                "actions": actions,
-                "model": st.get("model", ""),
-            })
 
         def _handle_chat_sse(self, data: dict[str, Any]) -> None:
             raw_text = str(data.get("message") or "").strip()
